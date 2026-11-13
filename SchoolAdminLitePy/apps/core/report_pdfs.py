@@ -5,8 +5,9 @@ from xml.sax.saxutils import escape
 from django.db.models import Count, Prefetch
 from django.contrib.staticfiles import finders
 
-from .models import Attendance, Enrollment, Grade, Subject, SystemConfiguration
+from .models import Attendance, Enrollment, Grade, Subject, SubjectCompetency, SystemConfiguration
 from .student_ordering import enrollment_order_key
+from .subject_ordering import report_subject_order_key
 
 
 INSTITUTION_NAME = "LICEO CORONEL RAFAEL TOMAS FERNANDEZ DOMINGUEZ"
@@ -17,8 +18,12 @@ COMPETENCY_LABELS = [
     "Cientifica y tecnologica / Ambiental y salud",
     "Etica y ciudadana / Desarrollo personal",
 ]
-
-
+PERIODIC_COMPETENCY_LABELS = [
+    "Comunicativa",
+    "Pensamiento lógico, creativo y crítico / Resolución de problemas",
+    "Científica y tecnológica / Ambiental y de la salud",
+    "Ética y ciudadana / Desarrollo personal y espiritual",
+]
 def _reportlab():
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER
@@ -89,9 +94,14 @@ def _avg(values):
     return sum(clean_values) / len(clean_values)
 
 
+def _report_subjects(section):
+    subjects = Subject.objects.filter(section=section, include_in_registry_reports=True)
+    return sorted(subjects, key=lambda subject: report_subject_order_key(subject.name, subject.pk))
+
+
 def _subject_grade_matrix(enrollment, section=None):
     section = section or enrollment.section
-    subjects = Subject.objects.filter(section=section, include_in_registry_reports=True).order_by("name")
+    subjects = _report_subjects(section)
     grades = (
         Grade.objects.filter(enrollment=enrollment, subject__section=section)
         .select_related("subject", "subject_competency", "subject_competency__competency")
@@ -302,60 +312,182 @@ def _student_line(rl, enrollment, section=None):
 
 def _periodic_table(rl, enrollment, section=None):
     colors = rl["colors"]
-    data = [["ASIGNATURAS", "P1", "P2", "P3", "P4", "PROM."]]
+    subject_rows = _subject_grade_matrix(enrollment, section)
+    subject_ids = [row["subject"].pk for row in subject_rows]
+    competencies = {
+        subject_competency.competency_id: subject_competency.competency
+        for subject_competency in SubjectCompetency.objects.filter(subject_id__in=subject_ids).select_related("competency")
+    }
+    for row in subject_rows:
+        for grade in row["grades"]:
+            if grade.subject_competency_id and grade.subject_competency.subject_id == grade.subject_id:
+                competencies[grade.subject_competency.competency_id] = grade.subject_competency.competency
+
+    def competency_order(competency):
+        label = competency.description.casefold()
+        for index, prefix in enumerate(("comunicativa", "pensamiento", "cientifica", "etica")):
+            if label.startswith(prefix):
+                return index, label
+        return 4, label
+
+    def competency_label(competency):
+        label = competency.description.casefold()
+        for prefix, display_label in zip(("comunicativa", "pensamiento", "cientifica", "etica"), PERIODIC_COMPETENCY_LABELS):
+            if label.startswith(prefix):
+                return display_label
+        return competency.description
+
+    ordered_competencies = [
+        {"key": ("competency", competency.pk), "label": competency_label(competency)}
+        for competency in sorted(competencies.values(), key=competency_order)
+    ]
+    if not ordered_competencies:
+        ordered_competencies = [
+            {"key": ("fallback", index), "label": label}
+            for index, label in enumerate(PERIODIC_COMPETENCY_LABELS)
+        ]
+
+    unassigned_grades = [
+        grade
+        for row in subject_rows
+        for grade in row["grades"]
+        if not grade.subject_competency_id or grade.subject_competency.subject_id != grade.subject_id
+    ]
+    if unassigned_grades:
+        ordered_competencies.append({"key": ("unassigned", None), "label": "Competencia sin asignar"})
+
+    data = [
+        ["ASIGNATURAS", "COMPETENCIAS FUNDAMENTALES", *[""] * (len(ordered_competencies) * 4 - 1)],
+        ["", *[cell for competency in ordered_competencies for cell in [competency["label"], "", "", ""]]],
+        ["", *["P1", "P2", "P3", "P4"] * len(ordered_competencies)],
+    ]
     grade_styles = []
-    for row in _subject_grade_matrix(enrollment, section):
+    for row in subject_rows:
         table_row = len(data)
-        data.append(
-            [
-                row["subject"].name,
-                *[_fmt(value) for value in row["periods"]],
-                _fmt(row["final"]),
-            ]
+        line = [row["subject"].name]
+        grades_by_competency = {
+            ("competency", grade.subject_competency.competency_id): grade
+            for grade in row["grades"]
+            if grade.subject_competency_id and grade.subject_competency.subject_id == grade.subject_id
+        }
+        unassigned_grade = next(
+            (
+                grade
+                for grade in row["grades"]
+                if not grade.subject_competency_id or grade.subject_competency.subject_id != grade.subject_id
+            ),
+            None,
         )
-        for column, value in enumerate([*row["periods"], row["final"]], start=1):
-            if _is_failing_grade(value):
-                grade_styles.extend(
-                    [
-                        ("TEXTCOLOR", (column, table_row), (column, table_row), colors.HexColor("#c62828")),
-                        ("FONTNAME", (column, table_row), (column, table_row), "Helvetica-Bold"),
-                    ]
-                )
-    table = rl["Table"](data, repeatRows=1, colWidths=[3.1 * rl["inch"], 0.55 * rl["inch"], 0.55 * rl["inch"], 0.55 * rl["inch"], 0.55 * rl["inch"], 0.7 * rl["inch"]])
+        for competency in ordered_competencies:
+            grade = grades_by_competency.get(competency["key"])
+            if competency["key"] == ("unassigned", None):
+                grade = unassigned_grade
+            periods = grade.effective_periods if grade else [None, None, None, None]
+            for value in periods:
+                line.append(_fmt(value))
+                if _is_failing_grade(value):
+                    column = len(line) - 1
+                    grade_styles.extend(
+                        [
+                            ("TEXTCOLOR", (column, table_row), (column, table_row), colors.HexColor("#c62828")),
+                            ("FONTNAME", (column, table_row), (column, table_row), "Helvetica-Bold"),
+                        ]
+                    )
+        data.append(line)
+    available_width = rl["letter"][0] - 0.7 * rl["inch"]
+    subject_width = min(2.0 * rl["inch"], available_width * 0.28)
+    period_width = (available_width - subject_width) / (len(ordered_competencies) * 4)
+    competency_style = rl["ParagraphStyle"](
+        "periodic_competency_header",
+        parent=rl["getSampleStyleSheet"]()["Normal"],
+        alignment=rl["TA_CENTER"],
+        fontName="Helvetica-Bold",
+        fontSize=5.5,
+        leading=6.2,
+    )
+    data[0][1] = rl["Paragraph"]("COMPETENCIAS FUNDAMENTALES", competency_style)
+    for competency_index, competency in enumerate(ordered_competencies):
+        data[1][1 + competency_index * 4] = rl["Paragraph"](_text(competency["label"]), competency_style)
+    table = rl["Table"](
+        data,
+        repeatRows=3,
+        colWidths=[subject_width] + [period_width] * (len(data[0]) - 1),
+    )
+    table_style = [
+        ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#78a95a")),
+        ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#9ac483")),
+        ("BACKGROUND", (0, 2), (-1, 2), colors.HexColor("#dcead7")),
+        ("FONTNAME", (0, 0), (-1, 2), "Helvetica-Bold"),
+        ("ALIGN", (1, 2), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("FONTSIZE", (0, 0), (-1, -1), 6),
+        ("FONTSIZE", (0, 3), (0, -1), 6.5),
+        ("SPAN", (0, 0), (0, 2)),
+        ("SPAN", (1, 0), (-1, 0)),
+        ("ROWBACKGROUNDS", (0, 3), (-1, -1), [colors.white, colors.HexColor("#f4f7fb")]),
+        ("TOPPADDING", (0, 0), (-1, 2), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, 2), 3),
+        *grade_styles,
+    ]
+    for competency_index in range(len(ordered_competencies)):
+        start_column = 1 + competency_index * 4
+        table_style.append(("SPAN", (start_column, 1), (start_column + 3, 1)))
+    table.setStyle(rl["TableStyle"](table_style))
+    return table
+
+
+def _periodic_student_line(rl, enrollment, student_number):
+    styles = rl["getSampleStyleSheet"]()
+    student_style = rl["ParagraphStyle"](
+        "periodic_student_data",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=10,
+    )
+    table = rl["Table"](
+        [
+            [rl["Paragraph"](f"Nombre(s) y Apellido(s): {_text(enrollment.student)}", student_style), "", ""],
+            [
+                rl["Paragraph"](f"Grado: {_text(enrollment.course.name)}", student_style),
+                rl["Paragraph"](f"Sección: {_text(enrollment.section.name if enrollment.section else '-')}", student_style),
+                rl["Paragraph"](f"Número: {student_number}", student_style),
+            ],
+        ],
+        colWidths=[2.6 * rl["inch"], 2.6 * rl["inch"], 2.6 * rl["inch"]],
+    )
     table.setStyle(
         rl["TableStyle"](
             [
-                ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#9ac483")),
-                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("ALIGN", (1, 1), (-1, -1), "CENTER"),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("FONTSIZE", (0, 0), (-1, -1), 8),
-                ("FONTSIZE", (0, 1), (0, -1), 7),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f4f7fb")]),
-                *grade_styles,
+                ("SPAN", (0, 0), (2, 0)),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
             ]
         )
     )
     return table
 
 
-def _signature_block(rl, report_configuration=None):
-    def signature_image(file_field):
+def _signature_block(rl, report_configuration=None, available_width=None, center_seal=None, teacher_signature=None):
+    def signature_image(file_field, width=1.5, height=0.45):
         if not file_field:
             return ""
         try:
             return rl["Image"](
                 file_field.path,
-                width=1.5 * rl["inch"],
-                height=0.45 * rl["inch"],
+                width=width * rl["inch"],
+                height=height * rl["inch"],
                 kind="proportional",
             )
         except (AttributeError, NotImplementedError, OSError, ValueError):
             return ""
 
-    teacher_signature = signature_image(report_configuration.teacher_signature if report_configuration else None)
+    teacher_signature = signature_image(teacher_signature)
     director_signature = signature_image(report_configuration.director_signature if report_configuration else None)
+    center_seal = signature_image(center_seal, width=1.8, height=1.8)
     data = [
         [teacher_signature, "", "", "", director_signature],
         ["____________________________", "", "", "", "____________________________"],
@@ -377,11 +509,34 @@ def _signature_block(rl, report_configuration=None):
             ]
         )
     )
-    return rl["KeepTogether"]([rl["Spacer"](1, 18), table])
+    elements = [rl["Spacer"](1, 18), table]
+    if center_seal:
+        seal_width = 2.0 * rl["inch"]
+        side_width = ((available_width or 7.05 * rl["inch"]) - seal_width) / 2
+        seal_table = rl["Table"](
+            [["", center_seal, ""]],
+            colWidths=[side_width, seal_width, side_width],
+        )
+        seal_table.setStyle(
+            rl["TableStyle"](
+                [
+                    ("ALIGN", (1, 0), (1, 0), "CENTER"),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+        elements.append(seal_table)
+    return rl["KeepTogether"](elements)
 
 
 def build_periodic_report_pdf(section, enrollments, report_configuration=None):
     rl = _reportlab()
+    enrollments = list(enrollments)
+    center_seal = SystemConfiguration.get_solo().center_seal
     buffer = BytesIO()
     doc = rl["SimpleDocTemplate"](
         buffer,
@@ -392,17 +547,29 @@ def build_periodic_report_pdf(section, enrollments, report_configuration=None):
         bottomMargin=0.35 * rl["inch"],
     )
     story = []
+    section_enrollments = sorted(
+        Enrollment.objects.filter(section=section, school_year=section.school_year, active=True)
+        .select_related("student", "course", "section"),
+        key=enrollment_order_key,
+    )
+    student_numbers = {enrollment.pk: index for index, enrollment in enumerate(section_enrollments, start=1)}
     for index, enrollment in enumerate(enrollments):
         if index:
             story.append(rl["PageBreak"]())
         story.extend(_header_elements(rl, section, "BOLETIN DE CALIFICACIONES", report_configuration=report_configuration))
-        story.append(_student_line(rl, enrollment, section))
-        story.append(rl["Spacer"](1, 10))
+        story.append(_periodic_student_line(rl, enrollment, student_numbers.get(enrollment.pk, index + 1)))
+        story.append(rl["Spacer"](1, 6))
         story.append(_periodic_table(rl, enrollment, section))
-        story.append(rl["Spacer"](1, 16))
-        story.append(_attendance_summary(rl, [enrollment]))
-        story.append(rl["Spacer"](1, 28))
-        story.append(_signature_block(rl, report_configuration))
+        story.append(rl["Spacer"](1, 18))
+        story.append(
+            _signature_block(
+                rl,
+                report_configuration,
+                available_width=doc.width,
+                center_seal=center_seal,
+                teacher_signature=section.teacher_signature,
+            )
+        )
     doc.build(story)
     return buffer.getvalue()
 
@@ -414,6 +581,7 @@ def build_rcf_report_pdf(enrollment, section=None, report_configuration=None):
 def build_rcf_reports_pdf(enrollments, section, report_configuration=None):
     enrollments = list(enrollments)
     rl = _reportlab()
+    center_seal = SystemConfiguration.get_solo().center_seal
     colors = rl["colors"]
     buffer = BytesIO()
     doc = rl["SimpleDocTemplate"](
@@ -516,7 +684,15 @@ def build_rcf_reports_pdf(enrollments, section, report_configuration=None):
         story.append(rl["Spacer"](1, 5))
         story.append(_attendance_summary(rl, [enrollment], compact=True))
         story.append(rl["Spacer"](1, 6))
-        story.append(_signature_block(rl, report_configuration))
+        story.append(
+            _signature_block(
+                rl,
+                report_configuration,
+                available_width=doc.width,
+                center_seal=center_seal,
+                teacher_signature=section.teacher_signature,
+            )
+        )
     doc.build(story)
     return buffer.getvalue()
 
@@ -524,6 +700,7 @@ def build_rcf_reports_pdf(enrollments, section, report_configuration=None):
 def build_final_act_pdf(section, report_configuration=None):
     rl = _reportlab()
     colors = rl["colors"]
+    center_seal = SystemConfiguration.get_solo().center_seal
     buffer = BytesIO()
     doc = rl["SimpleDocTemplate"](
         buffer,
@@ -552,7 +729,7 @@ def build_final_act_pdf(section, report_configuration=None):
     )
     group_header = ["NO", "APELLIDOS", "NOMBRE(S)"]
     detail_header = ["", "", ""]
-    subjects = list(Subject.objects.filter(section=section, include_in_registry_reports=True).order_by("name")[:9])
+    subjects = _report_subjects(section)
     for subject in subjects:
         group_header.extend([rl["Paragraph"](subject.name, subject_header_style), "", "", ""])
         detail_header.extend(["Final", "Comp.", "Ext.", "Esp."])
@@ -630,13 +807,22 @@ def build_final_act_pdf(section, report_configuration=None):
     story.append(rl["Spacer"](1, 5))
     story.append(_attendance_summary(rl, list(enrollments), title="ASISTENCIA DE LA SECCION", compact=True))
     story.append(rl["Spacer"](1, 5))
-    story.append(_signature_block(rl, report_configuration))
+    story.append(
+        _signature_block(
+            rl,
+            report_configuration,
+            available_width=doc.width,
+            center_seal=center_seal,
+            teacher_signature=section.teacher_signature,
+        )
+    )
     doc.build(story)
     return buffer.getvalue()
 
 
 def build_guidance_case_pdf(guidance_case):
     rl = _reportlab()
+    center_seal = SystemConfiguration.get_solo().center_seal
     buffer = BytesIO()
     doc = rl["SimpleDocTemplate"](
         buffer,
@@ -761,6 +947,12 @@ def build_guidance_case_pdf(guidance_case):
         story.append(rl["Paragraph"]("Este caso todavia no tiene seguimientos registrados.", normal))
 
     story.append(rl["Spacer"](1, 34))
-    story.append(_signature_block(rl))
+    story.append(
+        _signature_block(
+            rl,
+            center_seal=center_seal,
+            teacher_signature=guidance_case.section.teacher_signature if guidance_case.section_id else None,
+        )
+    )
     doc.build(story)
     return buffer.getvalue()

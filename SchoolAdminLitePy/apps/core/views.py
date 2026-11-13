@@ -1,15 +1,20 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from collections import Counter
+import logging
 import unicodedata
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 from django import forms
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.auth.models import Group, User
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Avg, Count
+from django.db.models import Avg, Count, DecimalField, ExpressionWrapper, F, Sum
 from django.db.models.deletion import ProtectedError
 from django.db.models import Q
 from django.http import HttpResponse, JsonResponse
@@ -17,17 +22,25 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
-from django.views.generic import CreateView, DeleteView, DetailView, ListView, UpdateView
+from django.views.decorators.http import require_http_methods
+from django.views.generic import CreateView, DeleteView, DetailView, ListView, TemplateView, UpdateView
+from kombu.exceptions import OperationalError
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.exceptions import InvalidFileException
 
 from .forms import (
     AdministrativeEmployeeForm,
     BankAccountForm,
     BankReconciliationForm,
+    CafeCategoryForm,
+    CafeMovementForm,
+    CafeProductForm,
+    CafeReportFilterForm,
+    CafeSupplierForm,
     ChequeForm,
     ConsumableItemForm,
     ConsumableMovementForm,
@@ -40,6 +53,7 @@ from .forms import (
     GuidanceCaseForm,
     GuidanceFollowUpForm,
     JournalEntryForm,
+    OneDriveAppSettingsForm,
     RegistryReportForm,
     RoleForm,
     SectionForm,
@@ -61,6 +75,10 @@ from .models import (
     Attendance,
     BankAccount,
     BankReconciliation,
+    CafeCategory,
+    CafeMovement,
+    CafeProduct,
+    CafeSupplier,
     Cheque,
     City,
     Competency,
@@ -78,6 +96,9 @@ from .models import (
     GuidanceCase,
     GuidanceFollowUp,
     JournalEntry,
+    LocalBackupJob,
+    OneDriveAppSettings,
+    OneDriveConnection,
     Province,
     RegistryReportConfiguration,
     Section,
@@ -91,8 +112,19 @@ from .models import (
 )
 from .report_pdfs import build_final_act_pdf, build_guidance_case_pdf, build_periodic_report_pdf, build_rcf_reports_pdf
 from .student_ordering import enrollment_order_key, student_order_key
+from .subject_ordering import report_subject_order_key
+from .backups import list_local_backups
+from .onedrive import (
+    OneDriveError,
+    complete_auth_flow,
+    create_auth_flow,
+    disconnect_onedrive,
+    save_application_settings,
+)
+from .tasks import create_local_backup_task
 
 
+logger = logging.getLogger(__name__)
 ADMIN_ROLE = "Administrador"
 TEACHER_ROLE = "Docente"
 READ_ROLE = "Consulta"
@@ -108,6 +140,7 @@ VIEW_ALL_SCHOOL_YEARS = "core.view_all_school_years"
 # Coordinacion Administrativa
 MANAGE_ADMIN_INVENTORY = "core.manage_admin_inventory"
 MANAGE_ADMIN_CONSUMABLES = "core.manage_admin_consumables"
+MANAGE_CAFETERIA = "core.manage_cafeteria"
 MANAGE_ADMIN_FINANCE = "core.manage_admin_finance"
 MANAGE_ADMIN_STAFF = "core.manage_admin_staff"
 # Orientacion
@@ -266,6 +299,10 @@ def can_manage_admin_inventory(user):
 
 def can_manage_admin_consumables(user):
     return user.is_authenticated and (user.is_superuser or user.has_perm(MANAGE_ADMIN_CONSUMABLES))
+
+
+def can_manage_cafeteria(user):
+    return user.is_authenticated and (user.is_superuser or user.has_perm(MANAGE_CAFETERIA))
 
 
 def can_manage_admin_finance(user):
@@ -456,6 +493,12 @@ class AdministrationAccessMixin(LoginRequiredMixin, UserPassesTestMixin):
         return can_manage_administration(self.request.user)
 
 
+class CafeAccessMixin(AdministrationAccessMixin):
+    def test_func(self):
+        user = self.request.user
+        return can_manage_people(user) or can_manage(user) or can_manage_cafeteria(user)
+
+
 class GuidanceAccessMixin(LoginRequiredMixin, UserPassesTestMixin):
     def test_func(self):
         return can_manage_guidance(self.request.user)
@@ -469,6 +512,161 @@ class AcademicSetupAccessMixin(LoginRequiredMixin, UserPassesTestMixin):
 class AcademicAccessMixin(LoginRequiredMixin, UserPassesTestMixin):
     def test_func(self):
         return can_view_all_academic(self.request.user) or is_teacher_user(self.request.user)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def local_backups(request):
+    if not is_admin_user(request.user):
+        raise PermissionDenied
+
+    if request.method == "POST":
+        job = LocalBackupJob.objects.create(
+            requested_by=request.user,
+            status=LocalBackupJob.QUEUED,
+            message="Esperando a que un trabajador procese la solicitud.",
+        )
+        try:
+            create_local_backup_task.delay(job.pk)
+        except OperationalError as exc:
+            job.status = LocalBackupJob.FAILED
+            job.message = f"No se pudo enviar la solicitud al trabajador: {exc}"
+            job.save(update_fields=["status", "message", "updated_at"])
+            logger.exception(
+                "No se pudo poner en cola el respaldo local solicitado por %s",
+                request.user,
+            )
+            messages.error(request, job.message)
+        else:
+            messages.success(request, "Solicitud de respaldo enviada.")
+        return redirect("core:local_backups")
+
+    connection = OneDriveConnection.objects.first()
+    try:
+        backups = list_local_backups()
+    except (OSError, ValueError, KeyError) as exc:
+        logger.exception("No se pudo leer el listado de respaldos locales")
+        messages.error(request, f"No se pudo leer la carpeta de respaldos: {exc}")
+        backups = []
+    jobs = list(LocalBackupJob.objects.select_related("requested_by")[:10])
+    return render(
+        request,
+        "core/local_backups.html",
+        {
+            "backups": backups,
+            "chunk_size_mb": settings.BACKUP_CHUNK_SIZE_BYTES // (1024 * 1024),
+            "jobs": jobs,
+            "onedrive_connection": connection,
+            "has_active_jobs": any(
+                job.status in {LocalBackupJob.QUEUED, LocalBackupJob.RUNNING}
+                for job in jobs
+            ),
+        },
+    )
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def onedrive_settings(request):
+    if not is_admin_user(request.user):
+        raise PermissionDenied
+
+    configuration = OneDriveAppSettings.objects.filter(pk=1).first()
+    if configuration:
+        initial = {
+            "client_id": configuration.client_id,
+            "tenant_id": configuration.tenant_id,
+            "redirect_uri": configuration.redirect_uri,
+            "backup_folder": configuration.backup_folder,
+        }
+    else:
+        initial = {
+            "client_id": settings.ONEDRIVE_CLIENT_ID,
+            "tenant_id": settings.ONEDRIVE_TENANT_ID,
+            "redirect_uri": settings.ONEDRIVE_REDIRECT_URI,
+            "backup_folder": settings.ONEDRIVE_BACKUP_FOLDER,
+        }
+    has_saved_secret = bool(
+        (configuration and configuration.client_secret_encrypted)
+        or settings.ONEDRIVE_CLIENT_SECRET
+    )
+    form = OneDriveAppSettingsForm(
+        request.POST or None,
+        initial=initial,
+        has_saved_secret=has_saved_secret,
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            _, identity_changed = save_application_settings(
+                **form.cleaned_data,
+            )
+        except OneDriveError as exc:
+            form.add_error(None, str(exc))
+        else:
+            if identity_changed:
+                messages.success(
+                    request,
+                    "Credenciales guardadas. Vuelve a conectar OneDrive para autorizar la aplicacion.",
+                )
+            else:
+                messages.success(request, "Configuracion de OneDrive guardada.")
+            return redirect("core:local_backups")
+
+    return render(
+        request,
+        "core/onedrive_settings.html",
+        {
+            "form": form,
+            "has_saved_secret": has_saved_secret,
+        },
+    )
+
+
+@login_required
+@require_http_methods(["POST"])
+def onedrive_connect(request):
+    if not is_admin_user(request.user):
+        raise PermissionDenied
+    try:
+        flow = create_auth_flow()
+    except OneDriveError as exc:
+        logger.exception("No se pudo iniciar la conexion de OneDrive")
+        messages.error(request, str(exc))
+        return redirect("core:local_backups")
+    request.session["onedrive_auth_flow"] = flow
+    return redirect(flow["auth_uri"])
+
+
+@login_required
+@require_http_methods(["GET"])
+def onedrive_callback(request):
+    if not is_admin_user(request.user):
+        raise PermissionDenied
+    flow = request.session.pop("onedrive_auth_flow", None)
+    if not flow:
+        messages.error(request, "La solicitud de conexion expiro; vuelva a intentarlo.")
+        return redirect("core:local_backups")
+    try:
+        connection = complete_auth_flow(flow, request.GET.dict())
+    except OneDriveError as exc:
+        logger.exception("Microsoft Graph no pudo autorizar la cuenta OneDrive")
+        messages.error(request, f"No se pudo conectar OneDrive: {exc}")
+    else:
+        messages.success(
+            request,
+            f"OneDrive conectado como {connection.account_username or 'cuenta institucional'}.",
+        )
+    return redirect("core:local_backups")
+
+
+@login_required
+@require_http_methods(["POST"])
+def onedrive_disconnect(request):
+    if not is_admin_user(request.user):
+        raise PermissionDenied
+    disconnect_onedrive()
+    messages.success(request, "Se elimino la conexion local de OneDrive.")
+    return redirect("core:local_backups")
 
 
 @login_required
@@ -2285,7 +2483,14 @@ class GradeImportView(AcademicAccessMixin, View):
             return self.render_page(request, form, selected_assignment=selected_assignment)
 
         assignment = form.cleaned_data["teaching_assignment"]
-        preview = self.build_preview(assignment, form.cleaned_data["excel_file"])
+        try:
+            preview = self.build_preview(assignment, form.cleaned_data["excel_file"])
+        except (BadZipFile, EOFError, InvalidFileException, ParseError):
+            form.add_error(
+                "excel_file",
+                "No se pudo leer el archivo. Sube una plantilla Excel .xlsx válida descargada de esta asignatura.",
+            )
+            return self.render_page(request, form, selected_assignment=assignment)
         if preview["rows"]:
             request.session[self.session_key] = {
                 "assignment_id": assignment.pk,
@@ -2860,7 +3065,11 @@ class GradeStatsView(AcademicAccessMixin, View):
                 total=Count("id"),
                 p1=Avg("period_1"),
             ).order_by("subject__section__course__name", "subject__section__name"),
-            "by_subject": grades.values("subject__name").annotate(total=Count("id"), p1=Avg("period_1")).order_by("subject__name"),
+            "by_subject": sorted(
+                grades.values("subject__name")
+                .annotate(total=Count("id"), p1=Avg("period_1")),
+                key=lambda row: report_subject_order_key(row["subject__name"]),
+            ),
             "by_student": grades.values(
                 "enrollment__student__first_name",
                 "enrollment__student__last_name",
@@ -2912,6 +3121,8 @@ class RegistryReportView(AcademicAccessMixin, View):
             "form": form,
             "title": "Reportes de registro",
             "report_configuration": report_configuration,
+            "system_configuration": SystemConfiguration.get_solo(),
+            "selected_section": selected_section,
         }
         context.update(school_year_context(request))
         return render(request, self.template_name, context)
@@ -2919,7 +3130,12 @@ class RegistryReportView(AcademicAccessMixin, View):
     def post(self, request):
         form = RegistryReportForm(request.POST, request.FILES, school_year=selected_school_year(request))
         if not form.is_valid():
-            context = {"form": form, "title": "Reportes de registro"}
+            context = {
+                "form": form,
+                "title": "Reportes de registro",
+                "system_configuration": SystemConfiguration.get_solo(),
+                "selected_section": form.cleaned_data.get("section"),
+            }
             context.update(school_year_context(request))
             return render(request, self.template_name, context)
 
@@ -2929,7 +3145,11 @@ class RegistryReportView(AcademicAccessMixin, View):
         student = form.cleaned_data.get("student")
         if not section.subjects.exists() and request.POST.get("action") != "save_configuration":
             form.add_error("section", "Esta seccion no tiene materias registradas para el ano escolar seleccionado.")
-            context = {"form": form, "title": "Reportes de registro"}
+            context = {
+                "form": form,
+                "title": "Reportes de registro",
+                "system_configuration": SystemConfiguration.get_solo(),
+            }
             context.update(school_year_context(request))
             return render(request, self.template_name, context)
         report_configuration, _ = RegistryReportConfiguration.objects.get_or_create(
@@ -2945,13 +3165,22 @@ class RegistryReportView(AcademicAccessMixin, View):
         elif form.cleaned_data.get("report_logo"):
             report_configuration.logo = form.cleaned_data["report_logo"]
         if form.cleaned_data.get("remove_teacher_signature"):
-            report_configuration.teacher_signature = ""
+            section.teacher_signature = ""
         elif form.cleaned_data.get("teacher_signature"):
-            report_configuration.teacher_signature = form.cleaned_data["teacher_signature"]
+            section.teacher_signature = form.cleaned_data["teacher_signature"]
+        if form.cleaned_data.get("remove_teacher_signature") or form.cleaned_data.get("teacher_signature"):
+            section.save(update_fields=["teacher_signature", "updated_at"])
         if form.cleaned_data.get("remove_director_signature"):
             report_configuration.director_signature = ""
         elif form.cleaned_data.get("director_signature"):
             report_configuration.director_signature = form.cleaned_data["director_signature"]
+        system_configuration = SystemConfiguration.get_solo()
+        if form.cleaned_data.get("remove_center_seal"):
+            system_configuration.center_seal = ""
+            system_configuration.save()
+        elif form.cleaned_data.get("center_seal"):
+            system_configuration.center_seal = form.cleaned_data["center_seal"]
+            system_configuration.save()
         report_configuration.save()
         if request.POST.get("action") == "save_configuration":
             messages.success(request, f"La personalizacion de {section.course} se guardo correctamente.")
@@ -2975,7 +3204,11 @@ class RegistryReportView(AcademicAccessMixin, View):
             enrollment_list = list(enrollments)
             if not enrollment_list:
                 form.add_error(None, "No se encontraron estudiantes inscritos para generar el RCF.")
-                context = {"form": form, "title": "Reportes de registro"}
+                context = {
+                    "form": form,
+                    "title": "Reportes de registro",
+                    "system_configuration": SystemConfiguration.get_solo(),
+                }
                 context.update(school_year_context(request))
                 return render(request, self.template_name, context)
             content = build_rcf_reports_pdf(enrollment_list, section, report_configuration=report_configuration)
@@ -2988,7 +3221,11 @@ class RegistryReportView(AcademicAccessMixin, View):
             enrollment_list = list(enrollments)
             if not enrollment_list:
                 form.add_error(None, "No hay estudiantes inscritos en esa seleccion.")
-                context = {"form": form, "title": "Reportes de registro"}
+                context = {
+                    "form": form,
+                    "title": "Reportes de registro",
+                    "system_configuration": SystemConfiguration.get_solo(),
+                }
                 context.update(school_year_context(request))
                 return render(request, self.template_name, context)
             content = build_periodic_report_pdf(section, enrollment_list, report_configuration=report_configuration)
@@ -3197,6 +3434,233 @@ class ConsumableMovementUpdateView(AdministrationUpdateView):
     title = "Editar movimiento de material"
     success_url = reverse_lazy("core:consumable_movement_list")
     cancel_url_name = "core:consumable_movement_list"
+
+
+class CafeCategoryListView(CafeAccessMixin, AdministrationListView):
+    model = CafeCategory
+    title = "Categorias de cafeteria"
+    create_url_name = "core:cafe_category_create"
+    edit_url_name = "core:cafe_category_update"
+    search_placeholder = "Buscar categoria"
+    columns = [("name", "Categoria"), ("active", "Estado")]
+
+    def apply_search(self, queryset, query):
+        return queryset.filter(name__icontains=query)
+
+
+class CafeCategoryCreateView(CafeAccessMixin, AdministrationCreateView):
+    model = CafeCategory
+    form_class = CafeCategoryForm
+    title = "Nueva categoria de cafeteria"
+    success_url = reverse_lazy("core:cafe_category_list")
+    cancel_url_name = "core:cafe_category_list"
+
+
+class CafeCategoryUpdateView(CafeAccessMixin, AdministrationUpdateView):
+    model = CafeCategory
+    form_class = CafeCategoryForm
+    title = "Editar categoria de cafeteria"
+    success_url = reverse_lazy("core:cafe_category_list")
+    cancel_url_name = "core:cafe_category_list"
+
+
+class CafeSupplierListView(CafeAccessMixin, AdministrationListView):
+    model = CafeSupplier
+    title = "Proveedores de cafeteria"
+    create_url_name = "core:cafe_supplier_create"
+    edit_url_name = "core:cafe_supplier_update"
+    search_placeholder = "Buscar proveedor"
+    columns = [
+        ("name", "Proveedor"),
+        ("contact_name", "Contacto"),
+        ("phone", "Telefono"),
+        ("email", "Correo"),
+        ("active", "Estado"),
+    ]
+
+    def apply_search(self, queryset, query):
+        return queryset.filter(
+            Q(name__icontains=query)
+            | Q(contact_name__icontains=query)
+            | Q(phone__icontains=query)
+            | Q(email__icontains=query)
+        )
+
+
+class CafeSupplierCreateView(CafeAccessMixin, AdministrationCreateView):
+    model = CafeSupplier
+    form_class = CafeSupplierForm
+    title = "Nuevo proveedor de cafeteria"
+    success_url = reverse_lazy("core:cafe_supplier_list")
+    cancel_url_name = "core:cafe_supplier_list"
+
+
+class CafeSupplierUpdateView(CafeAccessMixin, AdministrationUpdateView):
+    model = CafeSupplier
+    form_class = CafeSupplierForm
+    title = "Editar proveedor de cafeteria"
+    success_url = reverse_lazy("core:cafe_supplier_list")
+    cancel_url_name = "core:cafe_supplier_list"
+
+
+class CafeProductListView(CafeAccessMixin, AdministrationListView):
+    model = CafeProduct
+    title = "Productos de cafeteria"
+    create_url_name = "core:cafe_product_create"
+    edit_url_name = "core:cafe_product_update"
+    search_placeholder = "Buscar producto o categoria"
+    columns = [
+        ("name", "Producto"),
+        ("category", "Categoria"),
+        ("stock_quantity", "Existencia"),
+        ("unit", "Unidad"),
+        ("sale_price", "Precio"),
+        ("stock_status", "Estado"),
+    ]
+
+    def get_queryset(self):
+        queryset = CafeProduct.objects.select_related("category")
+        query = self.request.GET.get("q", "").strip()
+        if query:
+            queryset = self.apply_search(queryset, query)
+        return queryset
+
+    def apply_search(self, queryset, query):
+        return queryset.filter(Q(name__icontains=query) | Q(category__name__icontains=query))
+
+
+class CafeProductCreateView(CafeAccessMixin, AdministrationCreateView):
+    model = CafeProduct
+    form_class = CafeProductForm
+    title = "Nuevo producto de cafeteria"
+    success_url = reverse_lazy("core:cafe_product_list")
+    cancel_url_name = "core:cafe_product_list"
+
+
+class CafeProductUpdateView(CafeAccessMixin, AdministrationUpdateView):
+    model = CafeProduct
+    form_class = CafeProductForm
+    title = "Editar producto de cafeteria"
+    success_url = reverse_lazy("core:cafe_product_list")
+    cancel_url_name = "core:cafe_product_list"
+
+
+class CafeMovementListView(CafeAccessMixin, AdministrationListView):
+    model = CafeMovement
+    title = "Compras, ventas y movimientos"
+    create_url_name = "core:cafe_movement_create"
+    search_placeholder = "Buscar producto, proveedor o referencia"
+    columns = [
+        ("date", "Fecha"),
+        ("product", "Producto"),
+        ("movement_type", "Tipo"),
+        ("quantity", "Cantidad"),
+        ("unit_value", "Valor unitario"),
+        ("supplier", "Proveedor"),
+        ("reference", "Referencia"),
+    ]
+
+    def get_queryset(self):
+        queryset = CafeMovement.objects.select_related("product", "supplier", "created_by")
+        query = self.request.GET.get("q", "").strip()
+        movement_type = self.request.GET.get("type", "").strip()
+        if query:
+            queryset = self.apply_search(queryset, query)
+        if movement_type in {choice[0] for choice in CafeMovement.TYPE_CHOICES}:
+            queryset = queryset.filter(movement_type=movement_type)
+        return queryset
+
+    def apply_search(self, queryset, query):
+        return queryset.filter(
+            Q(product__name__icontains=query)
+            | Q(supplier__name__icontains=query)
+            | Q(reference__icontains=query)
+            | Q(notes__icontains=query)
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["movement_types"] = CafeMovement.TYPE_CHOICES
+        context["selected_movement_type"] = self.request.GET.get("type", "")
+        return context
+
+
+class CafeMovementCreateView(CafeAccessMixin, AdministrationCreateView):
+    model = CafeMovement
+    form_class = CafeMovementForm
+    title = "Registrar compra, venta o ajuste"
+    success_url = reverse_lazy("core:cafe_movement_list")
+    cancel_url_name = "core:cafe_movement_list"
+
+    def form_valid(self, form):
+        form.instance.created_by = self.request.user
+        try:
+            return super().form_valid(form)
+        except ValidationError as error:
+            if hasattr(error, "error_dict"):
+                for field, errors in error.error_dict.items():
+                    form.add_error(field if field in form.fields else None, errors)
+            else:
+                form.add_error(None, error)
+            return self.form_invalid(form)
+
+
+class CafeReportView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_report.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        filter_form = CafeReportFilterForm(self.request.GET or None)
+        filters_valid = not self.request.GET or filter_form.is_valid()
+        movements = CafeMovement.objects.select_related("product", "supplier", "created_by")
+        if filters_valid and self.request.GET:
+            date_from = filter_form.cleaned_data.get("date_from")
+            date_to = filter_form.cleaned_data.get("date_to")
+            if date_from:
+                movements = movements.filter(date__gte=date_from)
+            if date_to:
+                movements = movements.filter(date__lte=date_to)
+        elif not filters_valid:
+            movements = movements.none()
+
+        total_value = ExpressionWrapper(
+            F("quantity") * F("unit_value"),
+            output_field=DecimalField(max_digits=16, decimal_places=2),
+        )
+        zero = Decimal("0.00")
+        totals = {}
+        for movement_type, key in (
+            (CafeMovement.TYPE_PURCHASE, "purchases_total"),
+            (CafeMovement.TYPE_SALE, "sales_total"),
+        ):
+            amount = movements.filter(movement_type=movement_type).aggregate(total=Sum(total_value))["total"]
+            totals[key] = amount or zero
+
+        products = CafeProduct.objects.select_related("category").filter(active=True)
+        stock_value = products.aggregate(
+            total=Sum(
+                ExpressionWrapper(
+                    F("stock_quantity") * F("purchase_price"),
+                    output_field=DecimalField(max_digits=16, decimal_places=2),
+                )
+            )
+        )["total"]
+        context.update(
+            {
+                "filter_form": filter_form,
+                "filters_valid": filters_valid,
+                "products_count": products.count(),
+                "low_stock_products": products.filter(
+                    Q(stock_quantity=0)
+                    | (Q(minimum_stock__gt=0) & Q(stock_quantity__lte=F("minimum_stock")))
+                ),
+                "stock_value": stock_value or zero,
+                "purchases_total": totals["purchases_total"],
+                "sales_total": totals["sales_total"],
+                "recent_movements": movements.order_by("-date", "-id")[:50],
+            }
+        )
+        return context
 
 
 class ExpenseListView(AdministrationListView):

@@ -26,6 +26,7 @@ from timetabling.models import (
 from timetabling.services.data_structures import HorarioAsignacion
 from timetabling.services.rule_interpreter import interpret_predefined_rules
 from timetabling.tasks import _build_assignment_reviews
+from timetabling.report_pdfs import get_teaching_load_data
 
 
 class GenerarHorarioViewTests(TestCase):
@@ -504,6 +505,32 @@ class GenerarHorarioViewTests(TestCase):
         self.assertEqual(response["Content-Type"], "application/pdf")
         self.assertIn("carga_lectiva_2026-2027.pdf", response["Content-Disposition"])
         self.assertGreater(len(response.content), 1000)
+
+    def test_teaching_load_report_lists_subjects_in_curricular_order(self):
+        configuration = SystemConfiguration.get_solo()
+        configuration.current_school_year = "2026-2027"
+        configuration.save(update_fields=["current_school_year"])
+        course = Course.objects.create(name="Orden carga")
+        section = Section.objects.create(course=course, name="A", school_year="2026-2027")
+        teacher = Teacher.objects.create(first_name="Ana", last_name="Docente")
+        names = [
+            "Salida de Idiomas",
+            "Educación Física",
+            "Matemáticas",
+            "Francés",
+            "Lengua Española",
+            "Inglés",
+        ]
+        for name in names:
+            subject = Subject.objects.create(section=section, name=name, weekly_hours=1)
+            TeachingAssignment.objects.create(section=section, subject=subject, teacher=teacher)
+
+        report = get_teaching_load_data("2026-2027")
+
+        self.assertEqual(
+            report["rows"][0]["subjects"],
+            ["Lengua Española", "Inglés", "Francés", "Matemáticas", "Educación Física", "Salida de Idiomas"],
+        )
 
     def test_teacher_filter_shows_only_assigned_sections(self):
         configuration = SystemConfiguration.get_solo()

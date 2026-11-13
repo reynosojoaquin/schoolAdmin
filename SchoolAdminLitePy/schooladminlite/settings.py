@@ -96,6 +96,17 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 MEDIA_URL = "media/"
 MEDIA_ROOT = Path(os.getenv("DJANGO_MEDIA_ROOT", BASE_DIR / "media"))
+backup_root = Path(os.getenv("BACKUP_ROOT", BASE_DIR / "backups"))
+BACKUP_ROOT = backup_root if backup_root.is_absolute() else BASE_DIR / backup_root
+BACKUP_CHUNK_SIZE_BYTES = int(os.getenv("BACKUP_CHUNK_SIZE_MB", "64")) * 1024 * 1024
+BACKUP_ENCRYPTION_KEY = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
+ONEDRIVE_TOKEN_ENCRYPTION_KEY = os.getenv("ONEDRIVE_TOKEN_ENCRYPTION_KEY", "").strip()
+ONEDRIVE_CLIENT_ID = os.getenv("ONEDRIVE_CLIENT_ID", "").strip()
+ONEDRIVE_CLIENT_SECRET = os.getenv("ONEDRIVE_CLIENT_SECRET", "").strip()
+ONEDRIVE_TENANT_ID = os.getenv("ONEDRIVE_TENANT_ID", "").strip()
+ONEDRIVE_REDIRECT_URI = os.getenv("ONEDRIVE_REDIRECT_URI", "").strip()
+ONEDRIVE_BACKUP_FOLDER = os.getenv("ONEDRIVE_BACKUP_FOLDER", "SchoolAdmin/Backups").strip()
+ONEDRIVE_UPLOAD_CHUNK_SIZE_BYTES = 10 * 1024 * 1024
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",

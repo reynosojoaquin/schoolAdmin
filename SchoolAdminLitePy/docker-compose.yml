@@ -36,11 +36,14 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-school_user}:${POSTGRES_PASSWORD:-school_password}@db:5432/${POSTGRES_DB:-school_admin_lite}
       DB_HOST: db
       DB_PORT: 5432
+      BACKUP_ROOT: /app/backups
+      BACKUP_CHUNK_SIZE_MB: ${BACKUP_CHUNK_SIZE_MB:-64}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
     volumes:
       - static_data:/app/staticfiles
       - media_data:/app/media
+      - backup_data:/app/backups
     ports:
       - "${APP_PORT:-8025}:8000"
     depends_on:
@@ -59,8 +62,13 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-school_user}:${POSTGRES_PASSWORD:-school_password}@db:5432/${POSTGRES_DB:-school_admin_lite}
       DB_HOST: db
       DB_PORT: 5432
+      BACKUP_ROOT: /app/backups
+      BACKUP_CHUNK_SIZE_MB: ${BACKUP_CHUNK_SIZE_MB:-64}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
+    volumes:
+      - media_data:/app/media:ro
+      - backup_data:/app/backups
     command: celery -A schooladminlite worker --loglevel=info
     depends_on:
       db:
@@ -86,4 +94,5 @@ volumes:
   postgres_data:
   static_data:
   media_data:
+  backup_data:
   redis_data:

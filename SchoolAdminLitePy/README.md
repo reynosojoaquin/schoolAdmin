@@ -70,6 +70,65 @@ Detener y borrar tambien la base de datos local:
 docker compose down -v
 ```
 
+Este comando elimina todos los volumenes, incluido `backup_data`; copia los respaldos fuera de Docker antes de ejecutarlo.
+
+### Respaldos locales
+
+Un usuario administrador puede abrir **Sistema > Respaldos**, conectar la cuenta institucional de OneDrive y solicitar una copia. Celery ejecuta la solicitud en segundo plano y la página muestra su estado. Se conserva la base de datos junto con los archivos de `media`; el contenido y el manifiesto se cifran con Fernet y los archivos se dividen en partes de hasta 64 MB por defecto. En PostgreSQL se usa `pg_dump` en formato de directorio y, en SQLite, se crea una copia temporal que luego se divide.
+
+En Docker, el worker comparte los archivos `media` y el volumen `backup_data`, montado en `/app/backups`. `BACKUP_CHUNK_SIZE_MB` permite cambiar el limite de cada parte. La copia SQLite requiere espacio temporal adicional aproximadamente igual al tamano de la base de datos. La base de datos y `media` se copian por separado; evita modificar archivos multimedia mientras el respaldo esta en curso.
+
+En una instalacion local, Redis debe estar activo en `CELERY_BROKER_URL` y un trabajador Celery debe estar ejecutandose para procesar las solicitudes:
+
+```powershell
+docker compose up -d redis
+celery -A schooladminlite worker --loglevel=info --pool=solo
+```
+
+#### Configurar OneDrive institucional
+
+1. En Microsoft Entra, registra una aplicacion de una sola organizacion con plataforma **Web**. El URI de redireccionamiento debe coincidir exactamente con el que ingresaras en la pagina de configuracion; por ejemplo `https://schooladmin.example.org/sistema/respaldos/onedrive/callback/`.
+2. Agrega permisos **delegados** de Microsoft Graph `Files.ReadWrite` y `User.Read`; concede el consentimiento de administrador si la politica de la organizacion lo requiere.
+3. Genera dos claves diferentes y guardalas fuera del repositorio:
+
+   ```powershell
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+   Asigna una a `BACKUP_ENCRYPTION_KEY` y otra a `ONEDRIVE_TOKEN_ENCRYPTION_KEY` en `.env`. La segunda cifra el secreto de Microsoft y los tokens OAuth guardados en la base de datos. Restringe el acceso al archivo `.env` y conserva ambas claves en un gestor seguro fuera del servidor. Sin la primera no se restauran las copias; sin la segunda hay que volver a introducir el secreto y autorizar de nuevo OneDrive.
+
+4. Crea un secreto de cliente en Microsoft Entra y aplica la configuracion de base de datos iniciando los servicios:
+
+   ```powershell
+   docker compose up -d --build
+   ```
+
+5. Desde **Sistema > Respaldos > Configurar credenciales Microsoft**, un administrador ingresa el ID de aplicacion, el ID de directorio, el secreto de cliente, el URI de redireccionamiento y la carpeta de respaldo. El secreto se cifra antes de guardarse y no vuelve a mostrarse; dejar vacio el campo conserva el secreto actual. Luego, desde **Sistema > Respaldos**, autoriza el OneDrive institucional mediante el inicio de sesion Microsoft. Cada respaldo nuevo se guarda cifrado localmente y sus archivos se transfieren a la carpeta configurada bajo `ONEDRIVE_BACKUP_FOLDER` mediante sesiones reanudables de Microsoft Graph. El manifiesto cifrado se carga al final; si no aparece, la copia en OneDrive se considera incompleta.
+
+Los valores `ONEDRIVE_CLIENT_ID`, `ONEDRIVE_CLIENT_SECRET`, `ONEDRIVE_TENANT_ID` y `ONEDRIVE_REDIRECT_URI` en `.env` se mantienen como alternativa para instalaciones existentes, pero al guardar la configuracion desde la pagina se usan los valores cifrados de la base de datos. Usa HTTPS en servidores accesibles por la red.
+
+#### Restaurar una copia
+
+La restauracion requiere detener **todos** los procesos de la aplicacion para evitar escrituras concurrentes. El comando exige escribir dos veces el nombre exacto de la copia, valida hashes e integridad y crea un respaldo previo cifrado antes de cambiar datos.
+
+En Docker/PostgreSQL, deja la base de datos activa, detiene web y Celery, y ejecuta:
+
+```powershell
+docker compose stop web celery-worker
+docker compose run --rm --no-deps --entrypoint python web manage.py restore_local_backup 20261102T141500Z-a1b2c3d4 --confirm 20261102T141500Z-a1b2c3d4
+docker compose start web celery-worker
+```
+
+Agrega `--onedrive` para descargar primero el respaldo desde OneDrive:
+
+```powershell
+docker compose run --rm --no-deps --entrypoint python web manage.py restore_local_backup 20261102T141500Z-a1b2c3d4 --confirm 20261102T141500Z-a1b2c3d4 --onedrive
+```
+
+En instalacion local, detén el servidor Django y Celery antes de ejecutar `python manage.py restore_local_backup NOMBRE --confirm NOMBRE`. Para una base PostgreSQL fuera de Docker, `pg_dump` y `pg_restore` version 16 deben estar instalados en el `PATH`.
+
+No cambies ni pierdas las claves de cifrado. Los respaldos anteriores, generados antes de introducir cifrado, pueden restaurarse localmente, pero no se pueden subir a OneDrive.
+
 ## Docker con Nginx
 
 Para levantar app, PostgreSQL y Nginx:

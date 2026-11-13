@@ -4,6 +4,7 @@ import re
 from xml.sax.saxutils import escape
 
 from apps.core.models import Section, Subject, SystemConfiguration, TeachingAssignment
+from apps.core.subject_ordering import report_subject_order_key
 
 
 def _reportlab():
@@ -73,8 +74,8 @@ def get_teaching_load_data(school_year, teacher_id=None):
     subjects = list(
         Subject.objects.filter(section_id__in=section_ids, weekly_hours__gt=0)
         .select_related("section", "section__course")
-        .order_by("name")
     )
+    subjects.sort(key=lambda subject: report_subject_order_key(subject.name, subject.pk))
     assignment_queryset = TeachingAssignment.objects.filter(
         active=True,
         teacher__active=True,
@@ -114,7 +115,7 @@ def get_teaching_load_data(school_year, teacher_id=None):
     section_totals = defaultdict(int)
     report_rows = []
     for row in ordered_rows:
-        subject_names = sorted(row["subjects"])
+        subject_names = sorted(row["subjects"], key=report_subject_order_key)
         values = [row["hours"].get(section.pk, 0) for section in sections]
         for section, hours in zip(sections, values):
             section_totals[section.pk] += hours

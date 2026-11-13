@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block title %}Credenciales Microsoft - SchoolAdmin Lite{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <p class="eyebrow">Sistema / Respaldos</p>
+    <h1>Configurar Microsoft OneDrive</h1>
+    <p>Ingresa los datos del registro de aplicacion de Microsoft Entra para conectar el OneDrive institucional.</p>
+  </div>
+</section>
+
+<section class="form-panel">
+  <p>El secreto se cifra antes de guardarse y nunca vuelve a mostrarse. Para reemplazarlo, escribe uno nuevo; dejalo en blanco para conservar el actual.</p>
+  {% if has_saved_secret %}
+    <p><strong>Secreto de cliente configurado.</strong></p>
+  {% endif %}
+  <p>La clave <code>ONEDRIVE_TOKEN_ENCRYPTION_KEY</code> debe estar configurada en el entorno del servidor para cifrar credenciales y tokens.</p>
+
+  <form method="post">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+      <div class="form-errors" role="alert">{{ form.non_field_errors }}</div>
+    {% endif %}
+
+    <div class="form-grid">
+      {% for field in form %}
+        <div class="field">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {{ field }}
+          {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+          {% for error in field.errors %}<small class="error" role="alert">{{ error }}</small>{% endfor %}
+        </div>
+      {% endfor %}
+    </div>
+
+    <div class="form-actions">
+      <button type="submit">Guardar credenciales</button>
+      <a class="btn-secondary" href="{% url 'core:local_backups' %}">Cancelar</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

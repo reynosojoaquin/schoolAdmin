@@ -1,7 +1,9 @@
+from datetime import date
+
 from django.core.exceptions import ValidationError
-from django.core.validators import FileExtensionValidator
+from django.core.validators import FileExtensionValidator, MinValueValidator
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 
 
 class TimeStampedModel(models.Model):
@@ -10,6 +12,71 @@ class TimeStampedModel(models.Model):
 
     class Meta:
         abstract = True
+
+
+class LocalBackupJob(TimeStampedModel):
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    STATUS_CHOICES = [
+        (QUEUED, "En cola"),
+        (RUNNING, "En proceso"),
+        (COMPLETED, "Completado"),
+        (FAILED, "Fallido"),
+    ]
+
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="local_backup_jobs",
+    )
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default=QUEUED)
+    message = models.TextField(blank=True)
+    backup_name = models.CharField(max_length=80, blank=True)
+    onedrive_uploaded = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "solicitud de respaldo local"
+        verbose_name_plural = "solicitudes de respaldos locales"
+
+
+class OneDriveConnection(TimeStampedModel):
+    token_cache_encrypted = models.TextField()
+    account_username = models.CharField(max_length=254, blank=True)
+
+    class Meta:
+        verbose_name = "conexion de OneDrive"
+        verbose_name_plural = "conexion de OneDrive"
+
+    def __str__(self):
+        return self.account_username or "OneDrive"
+
+
+class OneDriveAppSettings(TimeStampedModel):
+    client_id = models.CharField(max_length=128)
+    tenant_id = models.CharField(max_length=255)
+    client_secret_encrypted = models.TextField()
+    redirect_uri = models.URLField(max_length=500)
+    backup_folder = models.CharField(max_length=500, default="SchoolAdmin/Backups")
+
+    class Meta:
+        verbose_name = "configuracion de aplicacion OneDrive"
+        verbose_name_plural = "configuracion de aplicacion OneDrive"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_solo(cls):
+        configuration, _ = cls.objects.get_or_create(pk=1)
+        return configuration
+
+    def __str__(self):
+        return self.client_id
 
 
 class SystemConfiguration(TimeStampedModel):
@@ -22,6 +89,12 @@ class SystemConfiguration(TimeStampedModel):
     logo = models.FileField(
         "logo institucional",
         upload_to="branding/",
+        blank=True,
+        validators=[FileExtensionValidator(["png", "jpg", "jpeg", "webp"])],
+    )
+    center_seal = models.FileField(
+        "sello digital del centro",
+        upload_to="branding/seals/",
         blank=True,
         validators=[FileExtensionValidator(["png", "jpg", "jpeg", "webp"])],
     )
@@ -69,19 +142,12 @@ class RegistryReportConfiguration(TimeStampedModel):
         blank=True,
         validators=[FileExtensionValidator(["png", "jpg", "jpeg", "webp"])],
     )
-    teacher_signature = models.FileField(
-        "firma del maestro encargado",
-        upload_to="registry_reports/signatures/",
-        blank=True,
-        validators=[FileExtensionValidator(["png", "jpg", "jpeg", "webp"])],
-    )
     director_signature = models.FileField(
         "firma del director",
         upload_to="registry_reports/signatures/",
         blank=True,
         validators=[FileExtensionValidator(["png", "jpg", "jpeg", "webp"])],
     )
-
     class Meta:
         ordering = ["-school_year", "course__name"]
         constraints = [
@@ -315,6 +381,7 @@ class AccessRule(TimeStampedModel):
             # Coordinacion Administrativa
             ("manage_admin_inventory", "Puede gestionar inventario de equipos"),
             ("manage_admin_consumables", "Puede gestionar material gastable y movimientos"),
+            ("manage_cafeteria", "Puede gestionar el inventario de la cafeteria"),
             ("manage_admin_finance", "Puede gestionar gastos, cheques y cuentas bancarias"),
             ("manage_admin_staff", "Puede gestionar asignaciones de personal administrativo"),
             # Orientacion
@@ -375,6 +442,12 @@ class Section(TimeStampedModel):
         blank=True,
         related_name="sections",
         verbose_name="docente guia",
+    )
+    teacher_signature = models.FileField(
+        "firma del maestro encargado",
+        upload_to="registry_reports/signatures/",
+        blank=True,
+        validators=[FileExtensionValidator(["png", "jpg", "jpeg", "webp"])],
     )
     active = models.BooleanField("activa", default=True)
 
@@ -734,6 +807,178 @@ class ConsumableMovement(TimeStampedModel):
         if delta:
             self.item.quantity_available += delta
             self.item.save(update_fields=["quantity_available", "updated_at"])
+
+
+class CafeCategory(TimeStampedModel):
+    name = models.CharField("nombre", max_length=120, unique=True)
+    active = models.BooleanField("activa", default=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "categoria de cafeteria"
+        verbose_name_plural = "categorias de cafeteria"
+
+    def __str__(self):
+        return self.name
+
+
+class CafeSupplier(TimeStampedModel):
+    name = models.CharField("nombre", max_length=160, unique=True)
+    contact_name = models.CharField("persona de contacto", max_length=160, blank=True)
+    phone = models.CharField("telefono", max_length=40, blank=True)
+    email = models.EmailField("correo electronico", blank=True)
+    notes = models.TextField("notas", blank=True)
+    active = models.BooleanField("activo", default=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "proveedor de cafeteria"
+        verbose_name_plural = "proveedores de cafeteria"
+
+    def __str__(self):
+        return self.name
+
+
+class CafeProduct(TimeStampedModel):
+    name = models.CharField("nombre", max_length=160, unique=True)
+    category = models.ForeignKey(
+        CafeCategory,
+        on_delete=models.PROTECT,
+        related_name="products",
+        verbose_name="categoria",
+    )
+    unit = models.CharField("unidad", max_length=40, default="unidad")
+    purchase_price = models.DecimalField(
+        "costo unitario",
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    sale_price = models.DecimalField(
+        "precio de venta",
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    stock_quantity = models.PositiveIntegerField("existencia", default=0)
+    minimum_stock = models.PositiveIntegerField("minimo", default=0)
+    active = models.BooleanField("activo", default=True)
+    notes = models.TextField("notas", blank=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "producto de cafeteria"
+        verbose_name_plural = "productos de cafeteria"
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def stock_status(self):
+        if self.stock_quantity == 0:
+            return "Agotado"
+        if self.minimum_stock and self.stock_quantity <= self.minimum_stock:
+            return "Bajo"
+        return "Disponible"
+
+    @property
+    def is_low_stock(self):
+        return self.stock_quantity == 0 or (
+            self.minimum_stock > 0 and self.stock_quantity <= self.minimum_stock
+        )
+
+
+class CafeMovement(TimeStampedModel):
+    TYPE_PURCHASE = "purchase"
+    TYPE_SALE = "sale"
+    TYPE_ADJUSTMENT_IN = "adjustment_in"
+    TYPE_ADJUSTMENT_OUT = "adjustment_out"
+    TYPE_CHOICES = [
+        (TYPE_PURCHASE, "Compra"),
+        (TYPE_SALE, "Venta"),
+        (TYPE_ADJUSTMENT_IN, "Ajuste de entrada"),
+        (TYPE_ADJUSTMENT_OUT, "Ajuste de salida"),
+    ]
+
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="movements",
+        verbose_name="producto",
+    )
+    movement_type = models.CharField("tipo", max_length=20, choices=TYPE_CHOICES)
+    quantity = models.PositiveIntegerField("cantidad")
+    unit_value = models.DecimalField(
+        "valor unitario",
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    date = models.DateField("fecha", default=date.today)
+    supplier = models.ForeignKey(
+        CafeSupplier,
+        on_delete=models.PROTECT,
+        related_name="purchases",
+        verbose_name="proveedor",
+        null=True,
+        blank=True,
+    )
+    reference = models.CharField("referencia o factura", max_length=120, blank=True)
+    notes = models.TextField("notas", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="cafe_movements",
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        verbose_name = "movimiento de cafeteria"
+        verbose_name_plural = "movimientos de cafeteria"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gt=0),
+                name="cafe_movement_quantity_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_movement_type_display()} {self.quantity} {self.product}"
+
+    @property
+    def total_value(self):
+        return self.unit_value * self.quantity
+
+    def quantity_delta(self):
+        if self.movement_type in {self.TYPE_SALE, self.TYPE_ADJUSTMENT_OUT}:
+            return -self.quantity
+        return self.quantity
+
+    def clean(self):
+        super().clean()
+        if self.supplier_id and self.movement_type != self.TYPE_PURCHASE:
+            raise ValidationError({"supplier": "Solo las compras pueden tener proveedor."})
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Los movimientos registrados no se pueden editar; registra un ajuste.")
+        self.full_clean()
+        if self.quantity <= 0:
+            raise ValidationError({"quantity": "La cantidad debe ser mayor que cero."})
+
+        with transaction.atomic():
+            product = CafeProduct.objects.select_for_update().get(pk=self.product_id)
+            new_stock = product.stock_quantity + self.quantity_delta()
+            if new_stock < 0:
+                raise ValidationError({"quantity": "La salida supera las existencias disponibles."})
+            product.stock_quantity = new_stock
+            product.save(update_fields=["stock_quantity", "updated_at"])
+            super().save(*args, **kwargs)
 
 
 class Expense(TimeStampedModel):

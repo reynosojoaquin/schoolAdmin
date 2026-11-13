@@ -39,9 +39,16 @@ def access_flags(request):
     # Coordinacion Administrativa
     can_manage_admin_inventory = user.is_superuser or user.has_perm("core.manage_admin_inventory")
     can_manage_admin_consumables = user.is_superuser or user.has_perm("core.manage_admin_consumables")
+    can_manage_cafeteria = user.is_superuser or user.has_perm("core.manage_cafeteria")
     can_manage_admin_finance = user.is_superuser or user.has_perm("core.manage_admin_finance")
     can_manage_admin_staff = user.is_superuser or user.has_perm("core.manage_admin_staff")
-    can_manage_admin_section = can_manage_admin_inventory or can_manage_admin_consumables or can_manage_admin_finance or can_manage_admin_staff
+    can_manage_admin_section = (
+        can_manage_admin_inventory
+        or can_manage_admin_consumables
+        or can_manage_cafeteria
+        or can_manage_admin_finance
+        or can_manage_admin_staff
+    )
 
     # Orientacion
     can_manage_guidance_cases = user.is_superuser or user.has_perm("core.manage_guidance_cases")
@@ -65,6 +72,7 @@ def access_flags(request):
         # Coordinacion Administrativa
         "can_manage_admin_inventory": can_manage_admin_inventory,
         "can_manage_admin_consumables": can_manage_admin_consumables,
+        "can_manage_cafeteria": can_manage_cafeteria,
         "can_manage_admin_finance": can_manage_admin_finance,
         "can_manage_admin_staff": can_manage_admin_staff,
         "can_manage_admin_section": can_manage_admin_section,

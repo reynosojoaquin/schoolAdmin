@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+
+{% block title %}Respaldos locales - SchoolAdmin Lite{% endblock %}
+
+{% block content %}
+<section class="page-header">
+  <div>
+    <p class="eyebrow">Sistema</p>
+    <h1>Respaldos locales</h1>
+    <p>Genera una copia de la base de datos y de los archivos multimedia. Cada archivo se divide en partes de hasta {{ chunk_size_mb }} MB.</p>
+  </div>
+</section>
+
+<section class="form-panel">
+  <h2>OneDrive institucional</h2>
+  <p>Configura el registro de Microsoft Entra antes de autorizar la cuenta.</p>
+  <div class="form-actions">
+    <a class="btn-secondary" href="{% url 'core:onedrive_settings' %}">Configurar credenciales Microsoft</a>
+  </div>
+  {% if onedrive_connection %}
+    <p>Conectado como <strong>{{ onedrive_connection.account_username|default:"cuenta institucional" }}</strong>. Los nuevos respaldos cifrados se subiran automaticamente a OneDrive.</p>
+    <form method="post" action="{% url 'core:onedrive_disconnect' %}">
+      {% csrf_token %}
+      <div class="form-actions">
+        <button type="submit">Desconectar OneDrive</button>
+      </div>
+    </form>
+  {% else %}
+    <p>Al conectar una cuenta institucional, cada solicitud de respaldo subira sus partes cifradas a la carpeta institucional configurada.</p>
+    <form method="post" action="{% url 'core:onedrive_connect' %}">
+      {% csrf_token %}
+      <div class="form-actions">
+        <button type="submit">Conectar OneDrive</button>
+      </div>
+    </form>
+  {% endif %}
+</section>
+
+<section class="form-panel">
+  <p>La solicitud se procesa en segundo plano. La base de datos y los archivos se cifran y dividen en partes de hasta {{ chunk_size_mb }} MB antes de guardarse localmente. Si OneDrive esta conectado, las partes se suben automaticamente. Evita modificar archivos multimedia mientras el respaldo se ejecuta.</p>
+  <form method="post">
+    {% csrf_token %}
+    <div class="form-actions">
+      <button type="submit">Solicitar respaldo</button>
+    </div>
+  </form>
+</section>
+
+<section class="page-header">
+  <div>
+    <h2>Solicitudes recientes</h2>
+    {% if jobs %}
+      <ul>
+        {% for job in jobs %}
+          <li>
+            <strong>{{ job.created_at }}</strong> —
+            {{ job.get_status_display }} -
+            {{ job.message }}
+            {% if job.backup_name %}({{ job.backup_name }}){% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>No hay solicitudes recientes.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="page-header">
+  <div>
+    <h2>Respaldos recientes</h2>
+    {% if backups %}
+      <ul>
+        {% for backup in backups %}
+          <li>
+            <strong>{{ backup.name }}</strong>:
+            {{ backup.created_at }} -
+            {{ backup.file_count }} archivos -
+            {{ backup.total_size_bytes }} bytes
+            {% if backup.encrypted %}(cifrado){% else %}(respaldo anterior sin cifrar){% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>No hay respaldos locales completos.</p>
+    {% endif %}
+  </div>
+</section>
+{% if has_active_jobs %}
+<script>
+  window.setTimeout(() => window.location.reload(), 5000);
+</script>
+{% endif %}
+{% endblock %}

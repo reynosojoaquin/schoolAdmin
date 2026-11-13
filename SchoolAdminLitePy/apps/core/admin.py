@@ -9,6 +9,10 @@ from .models import (
     BankAccount,
     BankReconciliation,
     Birthplace,
+    CafeCategory,
+    CafeMovement,
+    CafeProduct,
+    CafeSupplier,
     Cheque,
     City,
     Competency,
@@ -247,6 +251,45 @@ class ConsumableMovementAdmin(admin.ModelAdmin):
     search_fields = ["item__name", "delivered_to", "notes"]
     list_display = ["date", "item", "movement_type", "quantity", "delivered_to"]
     list_filter = ["movement_type", "date"]
+
+
+@admin.register(CafeCategory)
+class CafeCategoryAdmin(admin.ModelAdmin):
+    search_fields = ["name"]
+    list_display = ["name", "active"]
+    list_filter = ["active"]
+
+
+@admin.register(CafeSupplier)
+class CafeSupplierAdmin(admin.ModelAdmin):
+    search_fields = ["name", "contact_name", "phone", "email"]
+    list_display = ["name", "contact_name", "phone", "email", "active"]
+    list_filter = ["active"]
+
+
+@admin.register(CafeProduct)
+class CafeProductAdmin(admin.ModelAdmin):
+    search_fields = ["name", "category__name"]
+    list_display = ["name", "category", "stock_quantity", "minimum_stock", "sale_price", "active"]
+    list_filter = ["active", "category"]
+    readonly_fields = ["stock_quantity"]
+
+
+@admin.register(CafeMovement)
+class CafeMovementAdmin(admin.ModelAdmin):
+    search_fields = ["product__name", "supplier__name", "reference"]
+    list_display = ["date", "product", "movement_type", "quantity", "unit_value", "supplier"]
+    list_filter = ["movement_type", "date", "supplier"]
+    readonly_fields = [field.name for field in CafeMovement._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(Expense)

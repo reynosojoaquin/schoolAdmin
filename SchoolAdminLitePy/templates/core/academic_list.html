@@ -37,6 +37,15 @@
       {% endfor %}
     </select>
   {% endif %}
+  {% if movement_types %}
+    <label class="toolbar-label" for="movement-type-filter">Tipo</label>
+    <select id="movement-type-filter" name="type" class="form-control">
+      <option value="">Todos los movimientos</option>
+      {% for movement_type, label in movement_types %}
+        <option value="{{ movement_type }}" {% if movement_type == selected_movement_type %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  {% endif %}
   <input type="search" name="q" value="{{ query }}" placeholder="{{ search_placeholder }}">
   <button type="submit">Filtrar</button>
   {% if query or selected_teacher_id %}
@@ -119,6 +128,24 @@
                 {{ item.end_date|date:"d/m/Y"|default:"-" }}
               {% elif field_name == "movement_type" %}
                 {{ item.get_movement_type_display|default:item.movement_type }}
+              {% elif field_name == "product" %}
+                {{ item.product|default:"-" }}
+              {% elif field_name == "supplier" %}
+                {{ item.supplier|default:"-" }}
+              {% elif field_name == "category" %}
+                {{ item.category|default:"-" }}
+              {% elif field_name == "contact_name" %}
+                {{ item.contact_name|default:"-" }}
+              {% elif field_name == "phone" %}
+                {{ item.phone|default:"-" }}
+              {% elif field_name == "email" %}
+                {{ item.email|default:"-" }}
+              {% elif field_name == "unit_value" %}
+                {{ item.unit_value }}
+              {% elif field_name == "stock_quantity" %}
+                <strong>{{ item.stock_quantity }}</strong>
+              {% elif field_name == "sale_price" %}
+                {{ item.sale_price }}
               {% elif field_name == "payment_method" %}
                 {{ item.get_payment_method_display|default:item.payment_method }}
               {% elif field_name == "quantity" %}
@@ -210,7 +237,7 @@
                 <a class="{% if label == 'Eliminar' %}danger-link{% endif %}" href="{% url url_name item.pk %}">{{ label }}</a>
               {% endfor %}
             {% else %}
-              <a href="{% url edit_url_name item.pk %}">Editar</a>
+              {% if edit_url_name %}<a href="{% url edit_url_name item.pk %}">Editar</a>{% endif %}
             {% endif %}
           </td>
         </tr>

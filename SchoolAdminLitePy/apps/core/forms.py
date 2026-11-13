@@ -1,4 +1,5 @@
 from datetime import date
+from urllib.parse import urlsplit
 
 from django import forms
 from django.contrib.auth.models import Group, Permission, User
@@ -9,6 +10,10 @@ from .models import (
     AdministrativeEmployee,
     BankAccount,
     BankReconciliation,
+    CafeCategory,
+    CafeMovement,
+    CafeProduct,
+    CafeSupplier,
     Cheque,
     City,
     ConsumableItem,
@@ -32,6 +37,80 @@ from .models import (
     Teacher,
     TeachingAssignment,
 )
+
+
+class OneDriveAppSettingsForm(forms.Form):
+    client_id = forms.CharField(
+        label="Id. de aplicacion (cliente)",
+        max_length=128,
+        widget=forms.TextInput(attrs={"autocomplete": "off"}),
+    )
+    tenant_id = forms.CharField(
+        label="Id. de directorio (tenant)",
+        max_length=255,
+        widget=forms.TextInput(attrs={"autocomplete": "off"}),
+    )
+    client_secret = forms.CharField(
+        label="Secreto de cliente",
+        required=False,
+        strip=False,
+        widget=forms.PasswordInput(
+            attrs={"autocomplete": "new-password"},
+            render_value=False,
+        ),
+        help_text="Dejalo en blanco para conservar el secreto guardado.",
+    )
+    redirect_uri = forms.URLField(
+        label="URI de redireccionamiento",
+        max_length=500,
+        help_text=(
+            "Debe coincidir exactamente con el URI Web registrado en Microsoft Entra. "
+            "En produccion utiliza HTTPS."
+        ),
+    )
+    backup_folder = forms.CharField(
+        label="Carpeta de respaldos en OneDrive",
+        max_length=500,
+        initial="SchoolAdmin/Backups",
+        help_text="Ruta dentro del OneDrive, por ejemplo SchoolAdmin/Backups.",
+    )
+
+    def __init__(self, *args, has_saved_secret=False, **kwargs):
+        self.has_saved_secret = has_saved_secret
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            field.widget.attrs.setdefault("class", "form-control")
+
+    def clean_client_secret(self):
+        secret = self.cleaned_data["client_secret"]
+        if not secret and not self.has_saved_secret:
+            raise forms.ValidationError(
+                "Ingresa el secreto de cliente la primera vez que configures OneDrive."
+            )
+        return secret
+
+    def clean_redirect_uri(self):
+        redirect_uri = self.cleaned_data["redirect_uri"]
+        parsed = urlsplit(redirect_uri)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise forms.ValidationError("Ingresa una URL HTTP o HTTPS absoluta.")
+        if parsed.username or parsed.password or parsed.fragment:
+            raise forms.ValidationError(
+                "El URI no puede contener credenciales ni fragmentos."
+            )
+        return redirect_uri
+
+    def clean_backup_folder(self):
+        folder = self.cleaned_data["backup_folder"].strip().strip("/")
+        segments = folder.split("/")
+        if (
+            not folder
+            or "\\" in folder
+            or "\0" in folder
+            or any(segment in {"", ".", ".."} for segment in segments)
+        ):
+            raise forms.ValidationError("Ingresa una ruta de carpeta valida.")
+        return folder
 
 
 def configured_school_year():
@@ -91,6 +170,7 @@ ACCESS_PERMISSION_CODES = [
     # Coordinacion Administrativa
     "manage_admin_inventory",
     "manage_admin_consumables",
+    "manage_cafeteria",
     "manage_admin_finance",
     "manage_admin_staff",
     # Orientacion
@@ -415,6 +495,126 @@ class ConsumableMovementForm(AdministrationFormMixin, forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields["item"].queryset = ConsumableItem.objects.filter(active=True)
         self.apply_widgets()
+
+
+class CafeCategoryForm(AdministrationFormMixin, forms.ModelForm):
+    class Meta:
+        model = CafeCategory
+        fields = ["name", "active"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.apply_widgets()
+
+
+class CafeSupplierForm(AdministrationFormMixin, forms.ModelForm):
+    class Meta:
+        model = CafeSupplier
+        fields = ["name", "contact_name", "phone", "email", "notes", "active"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.apply_widgets()
+
+
+class CafeProductForm(AdministrationFormMixin, forms.ModelForm):
+    class Meta:
+        model = CafeProduct
+        fields = [
+            "name",
+            "category",
+            "unit",
+            "purchase_price",
+            "sale_price",
+            "minimum_stock",
+            "active",
+            "notes",
+        ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        categories = CafeCategory.objects.filter(active=True)
+        if self.instance.pk:
+            categories = CafeCategory.objects.filter(
+                Q(active=True) | Q(pk=self.instance.category_id)
+            )
+        self.fields["category"].queryset = categories
+        self.apply_widgets()
+
+
+class CafeMovementForm(AdministrationFormMixin, forms.ModelForm):
+    quantity = forms.IntegerField(label="Cantidad (unidades)", min_value=1)
+    unit_value = forms.DecimalField(
+        label="Costo o precio unitario",
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        required=False,
+        help_text="Si se deja en blanco se usa el costo o precio configurado en el producto.",
+    )
+
+    class Meta:
+        model = CafeMovement
+        fields = [
+            "product",
+            "movement_type",
+            "quantity",
+            "unit_value",
+            "date",
+            "supplier",
+            "reference",
+            "notes",
+        ]
+        widgets = {
+            "date": forms.DateInput(attrs={"type": "date"}),
+        }
+        help_texts = {
+            "quantity": "Registra una cantidad entera para un solo producto.",
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = CafeProduct.objects.filter(active=True).select_related("category")
+        self.fields["supplier"].queryset = CafeSupplier.objects.filter(active=True)
+        self.fields["supplier"].required = False
+        self.apply_widgets()
+
+    def clean(self):
+        cleaned_data = super().clean()
+        product = cleaned_data.get("product")
+        movement_type = cleaned_data.get("movement_type")
+        supplier = cleaned_data.get("supplier")
+        if supplier and movement_type != CafeMovement.TYPE_PURCHASE:
+            self.add_error("supplier", "Solo las compras pueden tener proveedor.")
+        if product and movement_type and cleaned_data.get("unit_value") is None:
+            if movement_type == CafeMovement.TYPE_PURCHASE:
+                cleaned_data["unit_value"] = product.purchase_price
+            elif movement_type == CafeMovement.TYPE_SALE:
+                cleaned_data["unit_value"] = product.sale_price
+            else:
+                cleaned_data["unit_value"] = 0
+        return cleaned_data
+
+
+class CafeReportFilterForm(forms.Form):
+    date_from = forms.DateField(
+        label="Desde",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date", "class": "form-control"}),
+    )
+    date_to = forms.DateField(
+        label="Hasta",
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date", "class": "form-control"}),
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        date_from = cleaned_data.get("date_from")
+        date_to = cleaned_data.get("date_to")
+        if date_from and date_to and date_from > date_to:
+            raise forms.ValidationError("La fecha inicial no puede ser posterior a la fecha final.")
+        return cleaned_data
 
 
 class ExpenseForm(AdministrationFormMixin, forms.ModelForm):
@@ -1109,6 +1309,16 @@ class RegistryReportForm(forms.Form):
         label="Quitar firma del director",
         required=False,
     )
+    center_seal = forms.FileField(
+        label="Imagen digital del sello del centro",
+        required=False,
+        help_text="PNG, JPG, JPEG o WebP, hasta 4 MB. Se muestra en la parte inferior derecha de los reportes.",
+        widget=forms.FileInput(attrs={"accept": "image/png,image/jpeg,image/webp"}),
+    )
+    remove_center_seal = forms.BooleanField(
+        label="Quitar el sello digital del centro",
+        required=False,
+    )
 
     def __init__(self, *args, school_year=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1156,6 +1366,9 @@ class RegistryReportForm(forms.Form):
 
     def clean_director_signature(self):
         return self._clean_report_image("director_signature")
+
+    def clean_center_seal(self):
+        return self._clean_report_image("center_seal")
 
     def clean(self):
         cleaned_data = super().clean()

@@ -4,6 +4,7 @@ import base64
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from unittest.mock import patch
 
 from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -15,26 +16,142 @@ from .forms import AdministrativeEmployeeForm, StudentTransferForm
 from .models import (
     AdministrativeEmployee,
     Attendance,
+    CafeCategory,
+    CafeMovement,
+    CafeProduct,
+    CafeSupplier,
     City,
+    Competency,
     Course,
     EmployeePosition,
     EmployeeType,
     Enrollment,
     Grade,
+    GuidanceCase,
     Nationality,
     Province,
     RegistryReportConfiguration,
     Section,
     Student,
     Subject,
+    SubjectCompetency,
     SystemConfiguration,
     Teacher,
     TeachingAssignment,
 )
-from .report_pdfs import _attendance_counts, _is_failing_grade, _subject_grade_matrix, build_periodic_report_pdf
+from .report_pdfs import (
+    _attendance_counts,
+    _is_failing_grade,
+    _periodic_table,
+    _reportlab,
+    _signature_block,
+    _report_subjects,
+    _subject_grade_matrix,
+    build_final_act_pdf,
+    build_guidance_case_pdf,
+    build_periodic_report_pdf,
+    build_rcf_reports_pdf,
+)
 
 
 TEST_MEDIA_ROOT = tempfile.mkdtemp()
+
+
+class CafeInventoryTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser("cafe-admin", "cafe@example.com", "password")
+        self.client.force_login(self.admin)
+        self.category = CafeCategory.objects.create(name="Bebidas")
+        self.supplier = CafeSupplier.objects.create(name="Distribuidora Central")
+        self.product = CafeProduct.objects.create(
+            name="Jugo",
+            category=self.category,
+            purchase_price=Decimal("3.50"),
+            sale_price=Decimal("5.00"),
+            minimum_stock=7,
+        )
+
+    def test_purchases_and_sales_update_unit_stock_and_report_totals(self):
+        purchase_response = self.client.post(
+            reverse("core:cafe_movement_create"),
+            {
+                "product": self.product.pk,
+                "movement_type": CafeMovement.TYPE_PURCHASE,
+                "quantity": 10,
+                "date": date.today().isoformat(),
+                "supplier": self.supplier.pk,
+                "reference": "FAC-001",
+            },
+        )
+        self.assertRedirects(purchase_response, reverse("core:cafe_movement_list"))
+
+        sale_response = self.client.post(
+            reverse("core:cafe_movement_create"),
+            {
+                "product": self.product.pk,
+                "movement_type": CafeMovement.TYPE_SALE,
+                "quantity": 4,
+                "date": date.today().isoformat(),
+            },
+        )
+        self.assertRedirects(sale_response, reverse("core:cafe_movement_list"))
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 6)
+        report = self.client.get(reverse("core:cafe_report"))
+        self.assertEqual(report.status_code, 200)
+        self.assertEqual(report.context["purchases_total"], Decimal("35.00"))
+        self.assertEqual(report.context["sales_total"], Decimal("20.00"))
+        self.assertEqual(report.context["stock_value"], Decimal("21.00"))
+        self.assertEqual(list(report.context["low_stock_products"]), [self.product])
+        self.assertEqual(report.context["recent_movements"].count(), 2)
+
+    def test_sale_cannot_exceed_stock_and_returns_form_error(self):
+        CafeMovement.objects.create(
+            product=self.product,
+            movement_type=CafeMovement.TYPE_PURCHASE,
+            quantity=5,
+            unit_value=Decimal("3.50"),
+            supplier=self.supplier,
+        )
+
+        response = self.client.post(
+            reverse("core:cafe_movement_create"),
+            {
+                "product": self.product.pk,
+                "movement_type": CafeMovement.TYPE_SALE,
+                "quantity": 6,
+                "unit_value": "5.00",
+                "date": date.today().isoformat(),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("quantity", response.context["form"].errors)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 5)
+        self.assertEqual(CafeMovement.objects.count(), 1)
+
+    def test_cafeteria_permission_is_separate_from_other_admin_modules(self):
+        user = User.objects.create_user("cafe-worker", password="password")
+        permission = Permission.objects.get(codename="manage_cafeteria", content_type__app_label="core")
+        user.user_permissions.add(permission)
+        self.client.force_login(user)
+
+        cafe_response = self.client.get(reverse("core:cafe_product_list"))
+        self.assertEqual(cafe_response.status_code, 200)
+        self.assertContains(cafe_response, reverse("core:cafe_report"))
+        self.assertEqual(self.client.get(reverse("core:expense_list")).status_code, 403)
+
+    def test_report_rejects_reversed_date_range(self):
+        response = self.client.get(
+            reverse("core:cafe_report"),
+            {"date_from": "2026-11-20", "date_to": "2026-11-01"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["filters_valid"])
+        self.assertTrue(response.context["filter_form"].non_field_errors())
 
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA_ROOT)
@@ -114,6 +231,8 @@ class RegistryReportCustomizationTests(TestCase):
         self.assertContains(response, 'name="remove_report_logo"')
         self.assertContains(response, 'name="teacher_signature"')
         self.assertContains(response, 'name="director_signature"')
+        self.assertContains(response, 'name="center_seal"')
+        self.assertContains(response, 'name="remove_center_seal"')
         self.assertContains(response, "Vista previa del nuevo logo")
         self.assertContains(response, 'id="report-logo-preview-image"')
         self.assertContains(response, "reloadForSection")
@@ -277,9 +396,133 @@ class RegistryReportCustomizationTests(TestCase):
         )
 
         self.assertRedirects(response, f"{reverse('core:registry_reports')}?section={self.section.pk}")
+        self.section.refresh_from_db()
+        self.assertTrue(self.section.teacher_signature.name.startswith("registry_reports/signatures/maestro"))
         configuration = RegistryReportConfiguration.objects.get(course=self.course, school_year=self.school_year)
-        self.assertTrue(configuration.teacher_signature.name.startswith("registry_reports/signatures/maestro"))
         self.assertTrue(configuration.director_signature.name.startswith("registry_reports/signatures/director"))
+
+    def test_teacher_signatures_are_saved_and_used_per_section(self):
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        section_b = Section.objects.create(course=self.course, name="B", school_year=self.school_year)
+        student_b = Student.objects.create(first_name="Berta", last_name="Seccion")
+        enrollment_b = Enrollment.objects.create(
+            student=student_b,
+            course=self.course,
+            section=section_b,
+            school_year=self.school_year,
+        )
+        Subject.objects.create(section=section_b, name="Lengua Espanola")
+
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            for section, filename in ((self.section, "maestro-a.png"), (section_b, "maestro-b.png")):
+                response = self.client.post(
+                    reverse("core:registry_reports"),
+                    {
+                        "report_type": "periodic",
+                        "section": section.pk,
+                        "scope": "group",
+                        "school_year": self.school_year,
+                        "teacher_signature": SimpleUploadedFile(filename, png, content_type="image/png"),
+                        "action": "save_configuration",
+                    },
+                )
+                self.assertRedirects(response, f"{reverse('core:registry_reports')}?section={section.pk}")
+
+            self.section.refresh_from_db()
+            section_b.refresh_from_db()
+            self.assertTrue(self.section.teacher_signature.name.endswith("maestro-a.png"))
+            self.assertTrue(section_b.teacher_signature.name.endswith("maestro-b.png"))
+
+            response_a = self.client.get(reverse("core:registry_reports"), {"section": self.section.pk})
+            response_b = self.client.get(reverse("core:registry_reports"), {"section": section_b.pk})
+            self.assertContains(response_a, self.section.teacher_signature.url)
+            self.assertNotContains(response_a, section_b.teacher_signature.url)
+            self.assertContains(response_b, section_b.teacher_signature.url)
+            self.assertNotContains(response_b, self.section.teacher_signature.url)
+
+            from . import report_pdfs
+
+            with patch.object(report_pdfs, "_signature_block", wraps=report_pdfs._signature_block) as signature_block:
+                build_periodic_report_pdf(self.section, [self.enrollment])
+                self.assertEqual(
+                    signature_block.call_args.kwargs["teacher_signature"].name,
+                    self.section.teacher_signature.name,
+                )
+                build_periodic_report_pdf(section_b, [enrollment_b])
+                self.assertEqual(
+                    signature_block.call_args.kwargs["teacher_signature"].name,
+                    section_b.teacher_signature.name,
+                )
+
+    def test_center_seal_can_be_saved_and_rendered_centered_in_bottom_footer(self):
+        from reportlab.lib.units import inch
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            response = self.client.post(
+                reverse("core:registry_reports"),
+                {
+                    "report_type": "periodic",
+                    "section": self.section.pk,
+                    "scope": "group",
+                    "school_year": self.school_year,
+                    "center_seal": SimpleUploadedFile("centro-sello.png", png, content_type="image/png"),
+                    "action": "save_configuration",
+                },
+            )
+            self.assertRedirects(response, f"{reverse('core:registry_reports')}?section={self.section.pk}")
+
+            configuration = SystemConfiguration.get_solo()
+            self.assertTrue(configuration.center_seal.name.startswith("branding/seals/centro-sello"))
+            response = self.client.get(response.url)
+            self.assertContains(response, "Sello digital guardado actualmente")
+            other_course = Course.objects.create(name="Reporte 2do")
+            other_section = Section.objects.create(course=other_course, name="A", school_year=self.school_year)
+            response = self.client.get(reverse("core:registry_reports"), {"section": other_section.pk})
+            self.assertContains(response, configuration.center_seal.url)
+            report_configuration = RegistryReportConfiguration.objects.get(
+                course=self.course,
+                school_year=self.school_year,
+            )
+            pdf = build_periodic_report_pdf(self.section, [self.enrollment], report_configuration=report_configuration)
+            final_act_pdf = build_final_act_pdf(self.section, report_configuration=report_configuration)
+            rcf_pdf = build_rcf_reports_pdf([self.enrollment], self.section, report_configuration=report_configuration)
+            guidance_case = GuidanceCase.objects.create(
+                case_number="SELLO-001",
+                section=self.section,
+                student=self.student,
+                opened_at=date(2026, 9, 1),
+                summary="Prueba de sello global",
+            )
+            from . import report_pdfs
+
+            with (
+                patch.object(report_pdfs, "INSTITUTION_SUBTITLE", "Centro educativo", create=True),
+                patch.object(report_pdfs, "_signature_block", wraps=report_pdfs._signature_block) as signature_block_mock,
+            ):
+                guidance_pdf = build_guidance_case_pdf(guidance_case)
+            self.assertEqual(signature_block_mock.call_args.kwargs["center_seal"].name, configuration.center_seal.name)
+            signature_block = _signature_block(
+                _reportlab(),
+                report_configuration=report_configuration,
+                available_width=7.8 * inch,
+                center_seal=configuration.center_seal,
+            )
+
+        footer_table = signature_block._content[-1]
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertTrue(final_act_pdf.startswith(b"%PDF"))
+        self.assertTrue(rcf_pdf.startswith(b"%PDF"))
+        self.assertTrue(guidance_pdf.startswith(b"%PDF"))
+        self.assertEqual(footer_table._colWidths[1], 2 * inch)
+        self.assertEqual(footer_table._colWidths[0], footer_table._colWidths[2])
+        self.assertEqual(sum(footer_table._colWidths), 7.8 * inch)
+        self.assertIsNotNone(footer_table._cellvalues[0][1])
+        self.assertEqual(footer_table._cellStyles[0][1].alignment, "CENTER")
 
     def test_grades_below_seventy_are_failing(self):
         self.assertTrue(_is_failing_grade(Decimal("69.9")))
@@ -308,7 +551,7 @@ class RegistryReportCustomizationTests(TestCase):
         configuration = RegistryReportConfiguration.objects.get(course=self.course, school_year=self.school_year)
         self.assertTrue(configuration.logo.name.startswith("registry_reports/independiente"))
 
-    def test_attendance_totals_and_pdf_chart_support_empty_or_recorded_data(self):
+    def test_attendance_totals_and_periodic_pdf_build_with_attendance_data(self):
         Attendance.objects.create(enrollment=self.enrollment, date=date(2026, 9, 1), status=Attendance.PRESENT)
         Attendance.objects.create(enrollment=self.enrollment, date=date(2026, 9, 2), status=Attendance.ABSENT)
         Attendance.objects.create(enrollment=self.enrollment, date=date(2026, 9, 3), status=Attendance.LATE)
@@ -318,6 +561,60 @@ class RegistryReportCustomizationTests(TestCase):
         self.assertEqual(counts, {Attendance.PRESENT: 2, Attendance.ABSENT: 1, Attendance.LATE: 1})
         pdf = build_periodic_report_pdf(self.section, [self.enrollment])
         self.assertTrue(pdf.startswith(b"%PDF"))
+
+    def test_periodic_table_aligns_each_competency_grade_to_its_subject(self):
+        language = Competency.objects.get_or_create(description="Comunicativa")[0]
+        critical_thinking = Competency.objects.get_or_create(
+            description="Pensamiento logico, creativo y critico / Resolucion de problemas"
+        )[0]
+        language_competency = SubjectCompetency.objects.create(subject=self.enrollment.section.subjects.get(), competency=language)
+        math = Subject.objects.create(section=self.section, name="Matematicas")
+        math_competency = SubjectCompetency.objects.create(subject=math, competency=critical_thinking)
+        Grade.objects.create(
+            enrollment=self.enrollment,
+            subject=language_competency.subject,
+            subject_competency=language_competency,
+            period_1=Decimal("65"),
+            recovery_1=Decimal("78"),
+        )
+        Grade.objects.create(
+            enrollment=self.enrollment,
+            subject=math,
+            subject_competency=math_competency,
+            period_1=Decimal("88"),
+        )
+
+        table = _periodic_table(_reportlab(), self.enrollment, self.section)
+        rows = table._cellvalues
+
+        self.assertEqual(rows[1][1].text, "Comunicativa")
+        self.assertEqual(rows[1][5].text, "Pensamiento lógico, creativo y crítico / Resolución de problemas")
+        self.assertEqual(rows[3][0], "Lengua Espanola")
+        self.assertEqual(rows[3][1], "78")
+        self.assertEqual(rows[3][5], "")
+        self.assertEqual(rows[4][0], "Matematicas")
+        self.assertEqual(rows[4][1], "")
+        self.assertEqual(rows[4][5], "88")
+
+    def test_periodic_report_uses_configured_director_signature(self):
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                configuration = RegistryReportConfiguration.objects.create(
+                    course=self.course,
+                    school_year=self.school_year,
+                    director_signature=SimpleUploadedFile("director.png", png, content_type="image/png"),
+                )
+                from . import report_pdfs
+
+                with patch.object(report_pdfs, "_signature_block", wraps=report_pdfs._signature_block) as signature_block:
+                    pdf = build_periodic_report_pdf(self.section, [self.enrollment], report_configuration=configuration)
+
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        signature_block.assert_called_once()
+        self.assertIs(signature_block.call_args.args[1], configuration)
 
     def test_report_only_uses_subjects_enabled_for_registry(self):
         Subject.objects.create(
@@ -329,6 +626,103 @@ class RegistryReportCustomizationTests(TestCase):
         subject_names = [row["subject"].name for row in _subject_grade_matrix(self.enrollment, self.section)]
 
         self.assertEqual(subject_names, ["Lengua Espanola"])
+
+    def test_all_reports_share_curricular_order_and_include_all_subjects(self):
+        names = [
+            "Zoologia",
+            "Artes Visuales",
+            "Matematicas",
+            "Ciencias Naturales",
+            "Historia",
+            "Ingles",
+            "Musica",
+            "Educacion Fisica",
+            "Formacion Integral",
+            "Tecnologia",
+            "Frances",
+            "Ciencias Sociales",
+            "Educacion Artistica",
+            "F.I.H.R",
+            "Salida de Idiomas",
+            "Salida de Espanol",
+        ]
+        for name in names:
+            Subject.objects.create(section=self.section, name=name)
+
+        Subject.objects.create(
+            section=self.section,
+            name="Salida de prueba",
+            include_in_registry_reports=False,
+        )
+
+        prioritized_names = [
+            "Lengua Espanola",
+            "Ingles",
+            "Frances",
+            "Matematicas",
+            "Ciencias Sociales",
+            "Ciencias Naturales",
+            "Educacion Fisica",
+            "Educacion Artistica",
+            "F.I.H.R",
+        ]
+        remaining_names = sorted(
+            name
+            for name in ["Zoologia", "Artes Visuales", "Historia", "Musica", "Formacion Integral", "Tecnologia"]
+        )
+        optional_names = ["Salida de Espanol", "Salida de Idiomas"]
+        expected_names = prioritized_names + remaining_names + optional_names
+        report_subject_names = [subject.name for subject in _report_subjects(self.section)]
+        matrix_subject_names = [
+            row["subject"].name for row in _subject_grade_matrix(self.enrollment, self.section)
+        ]
+
+        self.assertEqual(report_subject_names, expected_names)
+        self.assertEqual(matrix_subject_names, expected_names)
+
+        from . import report_pdfs
+
+        reportlab = _reportlab()
+        original_table = reportlab["Table"]
+        captured_tables = []
+
+        def capture_table(data, *args, **kwargs):
+            if data and data[0][:3] == ["NO", "APELLIDOS", "NOMBRE(S)"]:
+                captured_tables.append(data)
+            return original_table(data, *args, **kwargs)
+
+        with patch.object(
+            report_pdfs,
+            "_reportlab",
+            return_value={**reportlab, "Table": capture_table},
+        ):
+            pdf = build_final_act_pdf(self.section)
+
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        subject_headers = [cell.text for cell in captured_tables[0][0][3:-3:4]]
+        self.assertEqual(subject_headers, expected_names)
+
+    def test_grade_statistics_use_the_report_subject_order(self):
+        names = [
+            "Salida de Español",
+            "Matemáticas",
+            "Ciencias Sociales",
+            "Inglés",
+            "Lengua Española",
+        ]
+        teacher = Teacher.objects.create(first_name="Docente", last_name="Estadisticas")
+        for name in names:
+            subject = Subject.objects.create(section=self.section, name=name)
+            TeachingAssignment.objects.create(section=self.section, subject=subject, teacher=teacher)
+            Grade.objects.create(enrollment=self.enrollment, subject=subject, period_1=Decimal("80"))
+
+        response = self.client.get(reverse("core:grade_stats"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [row["subject__name"] for row in response.context["by_subject"]],
+            ["Lengua Española", "Inglés", "Matemáticas", "Ciencias Sociales", "Salida de Español"],
+        )
 
 
 class SchoolYearSelectionTests(TestCase):
@@ -994,6 +1388,25 @@ class GradeRecoveryTests(TestCase):
         )
         self.assertIsNone(grade.recovery_1)
         self.assertEqual(grade.effective_periods[0], Decimal("55"))
+
+    def test_import_reports_invalid_workbook_instead_of_server_error(self):
+        upload = SimpleUploadedFile(
+            "calificaciones.xlsx",
+            b"not an xlsx workbook",
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+        response = self.client.post(
+            reverse("core:grade_import"),
+            {
+                "teaching_assignment": self.assignment.pk,
+                "excel_file": upload,
+                "action": "preview",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["form"].has_error("excel_file"))
 
 
 class TeacherListOrderTests(TestCase):
