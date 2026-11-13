@@ -32,11 +32,11 @@ git -C "$SCRIPT_DIR" archive --format=tar.gz -o "$TARFILE" HEAD
 echo "OK"
 
 echo "[2/7] Subiendo al servidor..."
-cat "$TARFILE" | ssh "${SSH_OPTS[@]}" "$SERVER" 'cat > /tmp/schooladmin-release.tar.gz'
+cat "$TARFILE" | "$SSH_BIN" "${SSH_OPTS[@]}" "$SERVER" 'cat > /tmp/schooladmin-release.tar.gz'
 echo "OK"
 
 echo "[3/7] Extrayendo release..."
-ssh "${SSH_OPTS[@]}" "$SERVER" bash -s <<REMOTE
+"$SSH_BIN" "${SSH_OPTS[@]}" "$SERVER" bash -s <<REMOTE
 set -e
 sudo mkdir -p ${REMOTE_BASE}/releases/${RELEASE}
 sudo tar -xzf /tmp/schooladmin-release.tar.gz -C ${REMOTE_BASE}/releases/${RELEASE}
@@ -47,19 +47,19 @@ REMOTE
 echo "OK"
 
 echo "[4/7] Creando symlink..."
-ssh "${SSH_OPTS[@]}" "$SERVER" "sudo ln -sfn ${REMOTE_BASE}/releases/${RELEASE} ${REMOTE_BASE}/current"
+"$SSH_BIN" "${SSH_OPTS[@]}" "$SERVER" "sudo ln -sfn ${REMOTE_BASE}/releases/${RELEASE} ${REMOTE_BASE}/current"
 echo "OK"
 
 echo "[5/7] Migraciones..."
-ssh "${SSH_OPTS[@]}" "$SERVER" "sudo bash -c 'set -a; . ${ENV_FILE}; set +a; cd ${REMOTE_BASE}/current && runuser -u ${SERVICE_USER} --preserve-environment -- ${VENV}/bin/python manage.py migrate --noinput'"
+"$SSH_BIN" "${SSH_OPTS[@]}" "$SERVER" "sudo bash -c 'set -a; . ${ENV_FILE}; set +a; cd ${REMOTE_BASE}/current && runuser -u ${SERVICE_USER} --preserve-environment -- ${VENV}/bin/python manage.py migrate --noinput'"
 echo "OK"
 
 echo "[6/7] Static files..."
-ssh "${SSH_OPTS[@]}" "$SERVER" "sudo bash -o pipefail -c 'set -a; . ${ENV_FILE}; set +a; cd ${REMOTE_BASE}/current && runuser -u ${SERVICE_USER} --preserve-environment -- ${VENV}/bin/python manage.py collectstatic --noinput 2>&1 | tail -1'"
+"$SSH_BIN" "${SSH_OPTS[@]}" "$SERVER" "sudo bash -o pipefail -c 'set -a; . ${ENV_FILE}; set +a; cd ${REMOTE_BASE}/current && runuser -u ${SERVICE_USER} --preserve-environment -- ${VENV}/bin/python manage.py collectstatic --noinput 2>&1 | tail -1'"
 echo "OK"
 
 echo "[7/7] Reiniciando servicio..."
-ssh "${SSH_OPTS[@]}" "$SERVER" "sudo systemctl restart ${SERVICE} && sudo systemctl status ${SERVICE} --no-pager | head -8"
+"$SSH_BIN" "${SSH_OPTS[@]}" "$SERVER" "sudo systemctl restart ${SERVICE} && sudo systemctl status ${SERVICE} --no-pager | head -8"
 echo ""
 
 rm -f "$TARFILE"
