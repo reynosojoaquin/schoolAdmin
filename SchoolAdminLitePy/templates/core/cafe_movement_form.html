@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+
+{% block title %}Registrar movimiento - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div>
+      <p class="eyebrow">Administrativo / Cafeteria / Movimientos</p>
+      <h1>Registrar movimiento</h1>
+      <p>Selecciona una operacion y registra la cantidad de un solo producto.</p>
+    </div>
+    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_movement_list' %}">Volver al historial</a>
+  </section>
+
+  {% include "core/partials/cafe_navigation.html" %}
+
+  <div class="cafe-form-layout">
+    <form class="cafe-panel cafe-movement-form" method="post">
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+        <div class="cafe-form-error" role="alert">{{ form.non_field_errors }}</div>
+      {% endif %}
+
+      <fieldset class="cafe-operation-picker">
+        <legend>1. Tipo de operacion</legend>
+        <p>El tipo determina si las existencias aumentan o disminuyen.</p>
+        <div class="cafe-operation-options">
+          {% for value, label in movement_types %}
+            <label class="cafe-operation-card" data-operation="{{ value }}">
+              <input
+                type="radio"
+                name="movement_type"
+                value="{{ value }}"
+                {% if form.movement_type.value == value or not form.movement_type.value and value == 'purchase' %}checked{% endif %}
+                {% if forloop.first %}aria-describedby="movement-type-help"{% endif %}
+              >
+              <span class="cafe-operation-icon" aria-hidden="true">
+                {% if value == "purchase" %}+{% elif value == "sale" %}&minus;{% elif value == "adjustment_in" %}&uarr;{% else %}&darr;{% endif %}
+              </span>
+              <span class="cafe-operation-copy">
+                <strong>{{ label }}</strong>
+                <small>
+                  {% if value == "purchase" %}Recibir productos y aumentar existencias
+                  {% elif value == "sale" %}Registrar productos vendidos
+                  {% elif value == "adjustment_in" %}Corregir existencias al alza
+                  {% else %}Registrar merma o correccion a la baja{% endif %}
+                </small>
+              </span>
+            </label>
+          {% endfor %}
+        </div>
+        <small id="movement-type-help" class="cafe-field-error">{{ form.movement_type.errors }}</small>
+      </fieldset>
+
+      <fieldset class="cafe-entry-fields">
+        <legend>2. Detalle del movimiento</legend>
+        <div class="cafe-entry-grid">
+          {% for field in form %}
+            {% if field.name != "movement_type" %}
+              <div class="cafe-field {% if field.name == 'notes' or field.name == 'reference' %}cafe-field-wide{% endif %}" data-field="{{ field.name }}">
+                <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+                {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+              </div>
+            {% endif %}
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <div class="cafe-submit-row">
+        <button type="submit">Guardar movimiento</button>
+        <a class="btn-secondary" href="{% url 'core:cafe_report' %}">Cancelar</a>
+      </div>
+    </form>
+
+    <aside class="cafe-form-aside">
+      <section class="cafe-panel cafe-impact-panel" aria-live="polite">
+        <span class="cafe-section-kicker">Vista previa</span>
+        <h2 id="cafe-impact-title">Impacto en existencias</h2>
+        <p id="cafe-impact-copy">Selecciona un producto y la cantidad para calcular el cambio.</p>
+        <div class="cafe-total-preview">
+          <span>Total estimado</span>
+          <strong id="cafe-total-value">0.00</strong>
+        </div>
+      </section>
+      <section class="cafe-panel cafe-guidance-panel">
+        <h2>Antes de guardar</h2>
+        <ul>
+          <li>Las cantidades se registran en unidades enteras.</li>
+          <li>Las compras y ventas actualizan las existencias automaticamente.</li>
+          <li>Los movimientos guardados no se editan; usa un ajuste para corregirlos.</li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+  {{ product_price_map|json_script:"cafe-product-prices" }}
+</main>
+<script>
+  (() => {
+    const form = document.querySelector(".cafe-movement-form");
+    if (!form) return;
+
+    const typeInputs = Array.from(form.querySelectorAll('input[name="movement_type"]'));
+    const productField = form.querySelector("#id_product");
+    const quantityField = form.querySelector("#id_quantity");
+    const unitValueField = form.querySelector("#id_unit_value");
+    const supplierRow = form.querySelector('[data-field="supplier"]');
+    const unitValueLabel = form.querySelector('label[for="id_unit_value"]');
+    const impactTitle = document.querySelector("#cafe-impact-title");
+    const impactCopy = document.querySelector("#cafe-impact-copy");
+    const totalValue = document.querySelector("#cafe-total-value");
+    const prices = JSON.parse(document.querySelector("#cafe-product-prices").textContent);
+
+    const selectedType = () => typeInputs.find((input) => input.checked)?.value || "purchase";
+    const refresh = (updateDefaultPrice = false) => {
+      const type = selectedType();
+      const quantity = Number.parseInt(quantityField?.value || "0", 10) || 0;
+      const productName = productField?.selectedOptions[0]?.textContent || "el producto";
+      const stockEffect = type === "sale" || type === "adjustment_out" ? -quantity : quantity;
+      const effectLabel = stockEffect < 0 ? `${stockEffect} unidades` : `+${stockEffect} unidades`;
+      const unitPriceLabel = type === "purchase" ? "Costo unitario" : type === "sale" ? "Precio unitario" : "Valor unitario";
+
+      supplierRow?.classList.toggle("cafe-field-hidden", type !== "purchase");
+      if (unitValueLabel) unitValueLabel.textContent = unitPriceLabel;
+      impactTitle.textContent = type === "purchase" || type === "adjustment_in"
+        ? "Aumenta existencias"
+        : "Disminuye existencias";
+      impactCopy.textContent = quantity
+        ? `${productName}: ${effectLabel}`
+        : "Selecciona un producto y la cantidad para calcular el cambio.";
+
+      if (updateDefaultPrice && unitValueField && !unitValueField.dataset.touched) {
+        const priceType = type === "purchase" ? "purchase" : type === "sale" ? "sale" : null;
+        const productPrices = prices[productField?.value];
+        unitValueField.value = priceType && productPrices ? productPrices[priceType] : "";
+      }
+
+      const unitValue = Number.parseFloat(unitValueField?.value || "0") || 0;
+      totalValue.textContent = new Intl.NumberFormat("es-DO", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(quantity * unitValue);
+    };
+
+    typeInputs.forEach((input) => input.addEventListener("change", () => refresh(true)));
+    productField?.addEventListener("change", () => {
+      if (unitValueField) delete unitValueField.dataset.touched;
+      refresh(true);
+    });
+    quantityField?.addEventListener("input", () => refresh());
+    unitValueField?.addEventListener("input", () => {
+      unitValueField.dataset.touched = "true";
+      refresh();
+    });
+    refresh();
+  })();
+</script>
+{% endblock %}

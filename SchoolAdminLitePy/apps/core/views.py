@@ -498,6 +498,11 @@ class CafeAccessMixin(AdministrationAccessMixin):
         user = self.request.user
         return can_manage_people(user) or can_manage(user) or can_manage_cafeteria(user)
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["cafe_module"] = True
+        return context
+
 
 class GuidanceAccessMixin(LoginRequiredMixin, UserPassesTestMixin):
     def test_func(self):
@@ -3588,9 +3593,29 @@ class CafeMovementListView(CafeAccessMixin, AdministrationListView):
 class CafeMovementCreateView(CafeAccessMixin, AdministrationCreateView):
     model = CafeMovement
     form_class = CafeMovementForm
+    template_name = "core/cafe_movement_form.html"
     title = "Registrar compra, venta o ajuste"
     success_url = reverse_lazy("core:cafe_movement_list")
     cancel_url_name = "core:cafe_movement_list"
+
+    def get_initial(self):
+        initial = super().get_initial()
+        initial.setdefault("movement_type", CafeMovement.TYPE_PURCHASE)
+        return initial
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["movement_types"] = CafeMovement.TYPE_CHOICES
+        context["product_price_map"] = {
+            str(product.pk): {
+                "purchase": str(product.purchase_price),
+                "sale": str(product.sale_price),
+            }
+            for product in CafeProduct.objects.filter(active=True).only(
+                "pk", "purchase_price", "sale_price"
+            )
+        }
+        return context
 
     def form_valid(self, form):
         form.instance.created_by = self.request.user
@@ -3612,16 +3637,27 @@ class CafeReportView(CafeAccessMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         filter_form = CafeReportFilterForm(self.request.GET or None)
         filters_valid = not self.request.GET or filter_form.is_valid()
-        movements = CafeMovement.objects.select_related("product", "supplier", "created_by")
-        if filters_valid and self.request.GET:
+        date_from = date_to = None
+        if self.request.GET and filters_valid:
             date_from = filter_form.cleaned_data.get("date_from")
             date_to = filter_form.cleaned_data.get("date_to")
+        movements = CafeMovement.objects.select_related("product", "supplier", "created_by")
+        if filters_valid:
             if date_from:
                 movements = movements.filter(date__gte=date_from)
             if date_to:
                 movements = movements.filter(date__lte=date_to)
         elif not filters_valid:
             movements = movements.none()
+
+        if date_from and date_to:
+            period_label = f"{date_from:%d/%m/%Y} – {date_to:%d/%m/%Y}"
+        elif date_from:
+            period_label = f"Desde {date_from:%d/%m/%Y}"
+        elif date_to:
+            period_label = f"Hasta {date_to:%d/%m/%Y}"
+        else:
+            period_label = "Todo el historial"
 
         total_value = ExpressionWrapper(
             F("quantity") * F("unit_value"),
@@ -3637,6 +3673,10 @@ class CafeReportView(CafeAccessMixin, TemplateView):
             totals[key] = amount or zero
 
         products = CafeProduct.objects.select_related("category").filter(active=True)
+        low_stock_products = products.filter(
+            Q(stock_quantity=0)
+            | (Q(minimum_stock__gt=0) & Q(stock_quantity__lte=F("minimum_stock")))
+        )
         stock_value = products.aggregate(
             total=Sum(
                 ExpressionWrapper(
@@ -3650,15 +3690,26 @@ class CafeReportView(CafeAccessMixin, TemplateView):
                 "filter_form": filter_form,
                 "filters_valid": filters_valid,
                 "products_count": products.count(),
-                "low_stock_products": products.filter(
-                    Q(stock_quantity=0)
-                    | (Q(minimum_stock__gt=0) & Q(stock_quantity__lte=F("minimum_stock")))
-                ),
+                "low_stock_products": low_stock_products,
+                "low_stock_count": low_stock_products.count(),
                 "stock_value": stock_value or zero,
                 "purchases_total": totals["purchases_total"],
                 "sales_total": totals["sales_total"],
+                "movements_count": movements.count(),
+                "period_label": period_label,
                 "recent_movements": movements.order_by("-date", "-id")[:50],
             }
+        )
+        return context
+
+
+class CafeSalesSheetView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_sales_sheet.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["products"] = CafeProduct.objects.filter(active=True).select_related(
+            "category"
         )
         return context
 

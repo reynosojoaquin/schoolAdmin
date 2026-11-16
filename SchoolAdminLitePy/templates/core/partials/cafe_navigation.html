@@ -1,0 +1,26 @@
+<nav class="cafe-nav" aria-label="Secciones de cafeteria">
+  <a class="{% if request.resolver_match.url_name == 'cafe_report' %}active{% endif %}" href="{% url 'core:cafe_report' %}">
+    <svg aria-hidden="true"><use href="#icon-dashboard"></use></svg>
+    <span>Resumen</span>
+  </a>
+  <a class="{% if 'cafe_product' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_product_list' %}">
+    <svg aria-hidden="true"><use href="#icon-courses"></use></svg>
+    <span>Productos</span>
+  </a>
+  <a class="{% if 'cafe_category' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_category_list' %}">
+    <svg aria-hidden="true"><use href="#icon-sections"></use></svg>
+    <span>Categorias</span>
+  </a>
+  <a class="{% if 'cafe_supplier' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_supplier_list' %}">
+    <svg aria-hidden="true"><use href="#icon-admin"></use></svg>
+    <span>Proveedores</span>
+  </a>
+  <a class="{% if 'cafe_movement' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_movement_list' %}">
+    <svg aria-hidden="true"><use href="#icon-import"></use></svg>
+    <span>Movimientos</span>
+  </a>
+  <a class="{% if request.resolver_match.url_name == 'cafe_sales_sheet' %}active{% endif %}" href="{% url 'core:cafe_sales_sheet' %}">
+    <svg aria-hidden="true"><use href="#icon-resources"></use></svg>
+    <span>Hoja de ventas</span>
+  </a>
+</nav>

@@ -106,6 +106,53 @@ class CafeInventoryTests(TestCase):
         self.assertEqual(list(report.context["low_stock_products"]), [self.product])
         self.assertEqual(report.context["recent_movements"].count(), 2)
 
+    def test_inventory_dashboard_shows_navigation_metrics_and_empty_states(self):
+        self.product.stock_quantity = 8
+        self.product.save(update_fields=["stock_quantity"])
+        response = self.client.get(reverse("core:cafe_report"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'aria-label="Secciones de cafeteria"')
+        self.assertContains(response, "Control de inventario")
+        self.assertContains(response, "Productos activos")
+        self.assertContains(response, "Todo en orden")
+        self.assertContains(response, "Aun no hay movimientos en este periodo")
+        self.assertContains(response, "Compras del periodo")
+
+    def test_inventory_dashboard_handles_invalid_date_filter(self):
+        response = self.client.get(reverse("core:cafe_report"), {"date_from": "invalid"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["filters_valid"])
+        self.assertEqual(response.context["movements_count"], 0)
+
+    def test_movement_form_has_operation_choices_and_live_total_preview(self):
+        response = self.client.get(reverse("core:cafe_movement_create"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Recibir productos y aumentar existencias")
+        self.assertContains(response, "Registrar productos vendidos")
+        self.assertContains(response, 'id="cafe-total-value"')
+        self.assertContains(response, "cafe-product-prices")
+        self.assertContains(response, "Aumenta existencias")
+
+    def test_printable_sales_sheet_lists_active_products_and_print_controls(self):
+        inactive_product = CafeProduct.objects.create(
+            name="Producto inactivo",
+            category=self.category,
+            active=False,
+        )
+
+        response = self.client.get(reverse("core:cafe_sales_sheet"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Registro diario de ventas")
+        self.assertContains(response, "Unidades vendidas")
+        self.assertContains(response, "Imprimir hoja")
+        self.assertContains(response, self.product.name)
+        self.assertNotContains(response, inactive_product.name)
+        self.assertContains(response, reverse("core:cafe_movement_create"))
+
     def test_sale_cannot_exceed_stock_and_returns_form_error(self):
         CafeMovement.objects.create(
             product=self.product,

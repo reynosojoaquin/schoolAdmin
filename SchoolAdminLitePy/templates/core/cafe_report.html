@@ -3,80 +3,150 @@
 {% block title %}Inventario de cafeteria - SchoolAdmin Lite{% endblock %}
 
 {% block content %}
-<section class="page-header">
-  <div>
-    <p class="eyebrow">Administrativo</p>
-    <h1>Inventario de cafeteria</h1>
-    <p>Existencias por unidad, compras, ventas y alertas de reposicion. Cada movimiento registra un producto; no incluye control de caja.</p>
-  </div>
-  <div class="header-actions">
-    <a class="btn" href="{% url 'core:cafe_movement_create' %}">Registrar compra, venta o ajuste</a>
-  </div>
-</section>
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div>
+      <p class="eyebrow">Administrativo / Cafeteria</p>
+      <h1>Control de inventario</h1>
+      <p>Consulta existencias, detecta productos por reponer y revisa la actividad del periodo.</p>
+    </div>
+    <div class="header-actions">
+      <a class="btn cafe-button-secondary" href="{% url 'core:cafe_product_create' %}">
+        <svg aria-hidden="true"><use href="#icon-courses"></use></svg>
+        <span>Agregar producto</span>
+      </a>
+      <a class="btn" href="{% url 'core:cafe_movement_create' %}">
+        <svg aria-hidden="true"><use href="#icon-import"></use></svg>
+        <span>Registrar movimiento</span>
+      </a>
+    </div>
+  </section>
 
-<section class="metrics compact">
-  <article><span>Productos activos</span><strong>{{ products_count }}</strong></article>
-  <article><span>Productos por reponer</span><strong>{{ low_stock_products.count }}</strong></article>
-  <article><span>Valor estimado del inventario</span><strong>{{ stock_value }}</strong></article>
-  <article><span>Compras del periodo</span><strong>{{ purchases_total }}</strong></article>
-  <article><span>Ventas del periodo</span><strong>{{ sales_total }}</strong></article>
-</section>
+  {% include "core/partials/cafe_navigation.html" %}
 
-<section class="form-panel">
-  <h2>Filtrar reporte de compras y ventas</h2>
-  <form method="get" class="toolbar">
-    {% for field in filter_form %}
-      <label class="toolbar-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
-      {{ field }}
-      {% for error in field.errors %}<small class="error">{{ error }}</small>{% endfor %}
-    {% endfor %}
-    {% for error in filter_form.non_field_errors %}<small class="error">{{ error }}</small>{% endfor %}
-    <button type="submit">Aplicar</button>
-    <a class="btn-secondary" href="{% url 'core:cafe_report' %}">Limpiar</a>
-  </form>
-</section>
+  <section class="cafe-metrics" aria-label="Resumen del inventario">
+    <article class="cafe-metric">
+      <span class="cafe-metric-icon cafe-icon-blue"><svg aria-hidden="true"><use href="#icon-courses"></use></svg></span>
+      <div><p>Productos activos</p><strong>{{ products_count }}</strong><small>En el catalogo</small></div>
+    </article>
+    <article class="cafe-metric {% if low_stock_count %}cafe-metric-warning{% endif %}">
+      <span class="cafe-metric-icon cafe-icon-amber"><svg aria-hidden="true"><use href="#icon-admin"></use></svg></span>
+      <div><p>Requieren atencion</p><strong>{{ low_stock_count }}</strong><small>Agotados o bajo el minimo</small></div>
+    </article>
+    <article class="cafe-metric">
+      <span class="cafe-metric-icon cafe-icon-violet"><svg aria-hidden="true"><use href="#icon-grades"></use></svg></span>
+      <div><p>Valor en existencia</p><strong>{{ stock_value|floatformat:2 }}</strong><small>Estimado al costo unitario</small></div>
+    </article>
+    <article class="cafe-metric">
+      <span class="cafe-metric-icon cafe-icon-green"><svg aria-hidden="true"><use href="#icon-import"></use></svg></span>
+      <div><p>Ventas del periodo</p><strong>{{ sales_total|floatformat:2 }}</strong><small>{{ movements_count }} movimientos registrados</small></div>
+    </article>
+    <article class="cafe-metric">
+      <span class="cafe-metric-icon cafe-icon-teal"><svg aria-hidden="true"><use href="#icon-import"></use></svg></span>
+      <div><p>Compras del periodo</p><strong>{{ purchases_total|floatformat:2 }}</strong><small>Valor recibido</small></div>
+    </article>
+  </section>
 
-<section class="table-panel">
-  <h2>Existencias bajas</h2>
-  <table>
-    <thead><tr><th>Producto</th><th>Categoria</th><th>Existencia</th><th>Minimo</th><th>Estado</th></tr></thead>
-    <tbody>
-      {% for product in low_stock_products %}
-        <tr>
-          <td>{{ product.name }}</td>
-          <td>{{ product.category }}</td>
-          <td>{{ product.stock_quantity }} {{ product.unit }}</td>
-          <td>{{ product.minimum_stock }}</td>
-          <td><span class="status inactive">{{ product.stock_status }}</span></td>
-        </tr>
-      {% empty %}
-        <tr><td colspan="5" class="empty">No hay productos con existencias bajas.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
+  <section class="cafe-panel cafe-filter-panel" aria-labelledby="cafe-period-title">
+    <div class="cafe-panel-heading">
+      <div>
+        <h2 id="cafe-period-title">Actividad del inventario</h2>
+        <p>Filtra compras y ventas para consultar un periodo especifico.</p>
+      </div>
+      <span class="cafe-date-range">{{ period_label }}</span>
+    </div>
+    <form method="get" class="cafe-filter-form">
+      <div class="cafe-filter-fields">
+        {% for field in filter_form %}
+          <div class="cafe-field">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% for error in field.errors %}<small class="error">{{ error }}</small>{% endfor %}
+          </div>
+        {% endfor %}
+        <div class="cafe-filter-actions">
+          <button type="submit">Aplicar fechas</button>
+          <a class="btn-secondary" href="{% url 'core:cafe_report' %}">Restablecer</a>
+        </div>
+      </div>
+      {% for error in filter_form.non_field_errors %}<p class="cafe-form-error">{{ error }}</p>{% endfor %}
+    </form>
+  </section>
 
-<section class="table-panel">
-  <h2>Movimientos recientes</h2>
-  <table>
-    <thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Valor unitario</th><th>Total</th><th>Proveedor</th><th>Referencia</th></tr></thead>
-    <tbody>
-      {% for movement in recent_movements %}
-        <tr>
-          <td>{{ movement.date|date:"d/m/Y" }}</td>
-          <td>{{ movement.product }}</td>
-          <td>{{ movement.get_movement_type_display }}</td>
-          <td>{{ movement.quantity }} {{ movement.product.unit }}</td>
-          <td>{{ movement.unit_value }}</td>
-          <td>{{ movement.total_value }}</td>
-          <td>{{ movement.supplier|default:"-" }}</td>
-          <td>{{ movement.reference|default:"-" }}</td>
-        </tr>
-      {% empty %}
-        <tr><td colspan="8" class="empty">No hay movimientos registrados para este periodo.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <p><a class="btn-secondary" href="{% url 'core:cafe_movement_list' %}">Ver todos los movimientos</a></p>
-</section>
+  <section class="cafe-panel" aria-labelledby="cafe-stock-title">
+    <div class="cafe-panel-heading">
+      <div>
+        <span class="cafe-section-kicker">Reposicion</span>
+        <h2 id="cafe-stock-title">Existencias por reponer</h2>
+        <p>Productos agotados o en su minimo configurado.</p>
+      </div>
+      <a class="cafe-text-link" href="{% url 'core:cafe_product_list' %}">Ver catalogo <span aria-hidden="true">&rarr;</span></a>
+    </div>
+    {% if low_stock_products %}
+      <div class="cafe-table-scroll">
+        <table class="cafe-table">
+          <thead><tr><th>Producto</th><th>Categoria</th><th>Existencia</th><th>Minimo</th><th>Estado</th><th></th></tr></thead>
+          <tbody>
+            {% for product in low_stock_products %}
+              <tr>
+                <td><strong>{{ product.name }}</strong></td>
+                <td>{{ product.category }}</td>
+                <td class="cafe-stock-number">{{ product.stock_quantity }} <span>{{ product.unit }}</span></td>
+                <td>{{ product.minimum_stock }} {{ product.unit }}</td>
+                <td><span class="cafe-status {% if product.stock_quantity == 0 %}cafe-status-danger{% else %}cafe-status-warning{% endif %}"><span></span>{{ product.stock_status }}</span></td>
+                <td><a class="cafe-row-link" href="{% url 'core:cafe_product_update' product.pk %}">Revisar</a></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="cafe-empty-state cafe-empty-success">
+        <span class="cafe-empty-icon" aria-hidden="true">&#10003;</span>
+        <div><strong>Todo en orden</strong><p>No hay productos agotados ni por debajo del minimo.</p></div>
+      </div>
+    {% endif %}
+  </section>
+
+  <section class="cafe-panel" aria-labelledby="cafe-movements-title">
+    <div class="cafe-panel-heading">
+      <div>
+        <span class="cafe-section-kicker">Actividad reciente</span>
+        <h2 id="cafe-movements-title">Ultimos movimientos</h2>
+        <p>Compras, ventas y ajustes de existencias del periodo seleccionado.</p>
+      </div>
+      <a class="cafe-text-link" href="{% url 'core:cafe_movement_list' %}">Ver historial <span aria-hidden="true">&rarr;</span></a>
+    </div>
+    {% if recent_movements %}
+      <div class="cafe-table-scroll">
+        <table class="cafe-table">
+          <thead><tr><th>Fecha</th><th>Producto</th><th>Operacion</th><th>Cantidad</th><th>Valor unitario</th><th>Total</th><th>Proveedor</th></tr></thead>
+          <tbody>
+            {% for movement in recent_movements %}
+              <tr>
+                <td class="cafe-date-cell">{{ movement.date|date:"d M Y" }}</td>
+                <td><strong>{{ movement.product }}</strong></td>
+                <td>
+                  <span class="cafe-status {% if movement.movement_type == 'purchase' or movement.movement_type == 'adjustment_in' %}cafe-status-success{% else %}cafe-status-neutral{% endif %}">
+                    <span></span>{{ movement.get_movement_type_display }}
+                  </span>
+                </td>
+                <td>{{ movement.quantity }} {{ movement.product.unit }}</td>
+                <td>{{ movement.unit_value|floatformat:2 }}</td>
+                <td><strong>{{ movement.total_value|floatformat:2 }}</strong></td>
+                <td>{{ movement.supplier|default:"-" }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="cafe-empty-state">
+        <span class="cafe-empty-icon" aria-hidden="true">&plus;</span>
+        <div><strong>Aun no hay movimientos en este periodo</strong><p>Registra una compra para aumentar existencias o una venta para descontarlas.</p></div>
+        <a class="btn" href="{% url 'core:cafe_movement_create' %}">Registrar movimiento</a>
+      </div>
+    {% endif %}
+  </section>
+</main>
 {% endblock %}

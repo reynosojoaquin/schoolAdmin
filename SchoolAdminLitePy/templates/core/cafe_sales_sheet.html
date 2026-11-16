@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+
+{% block title %}Hoja diaria de ventas - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace cafe-sales-sheet-page">
+  <section class="page-header cafe-page-header cafe-screen-only">
+    <div>
+      <p class="eyebrow">Administrativo / Cafeteria / Ventas</p>
+      <h1>Hoja diaria de ventas</h1>
+      <p>Imprime el catalogo para anotar las unidades vendidas y luego registrarlas en el inventario.</p>
+    </div>
+    <div class="header-actions">
+      <a class="btn cafe-button-secondary" href="{% url 'core:cafe_report' %}">Volver al resumen</a>
+      <button class="btn" type="button" onclick="window.print()">Imprimir hoja</button>
+    </div>
+  </section>
+
+  {% include "core/partials/cafe_navigation.html" %}
+
+  {% if products %}
+    <section class="cafe-sales-paper" aria-labelledby="cafe-sales-title">
+      <header class="cafe-sales-paper-header">
+        <p>CAFETERIA</p>
+        <h1 id="cafe-sales-title">Registro diario de ventas</h1>
+        <div class="cafe-sales-meta">
+          <span>Fecha: <i></i></span>
+          <span>Responsable: <i></i></span>
+        </div>
+      </header>
+
+      <p class="cafe-sales-instruction">
+        Anota las unidades vendidas de cada producto. Al terminar, registra una venta por producto en
+        <a href="{% url 'core:cafe_movement_create' %}">Movimientos</a> para actualizar las existencias.
+      </p>
+
+      <div class="cafe-sales-table-wrap">
+        <table class="cafe-sales-table">
+          <thead>
+            <tr>
+              <th class="cafe-sales-number">#</th>
+              <th>Producto</th>
+              <th>Categoria</th>
+              <th>Unidad</th>
+              <th class="cafe-sales-price">Precio unitario</th>
+              <th class="cafe-sales-quantity">Unidades vendidas</th>
+              <th class="cafe-sales-total">Importe</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for product in products %}
+              <tr>
+                <td class="cafe-sales-number">{{ forloop.counter }}</td>
+                <td class="cafe-sales-product">{{ product.name }}</td>
+                <td>{{ product.category.name }}</td>
+                <td>{{ product.unit }}</td>
+                <td class="cafe-sales-price">RD$ {{ product.sale_price|floatformat:2 }}</td>
+                <td class="cafe-sales-write-in"></td>
+                <td class="cafe-sales-write-in"></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colspan="6">Total de ventas</td>
+              <td class="cafe-sales-write-in"></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <footer class="cafe-sales-signature">
+        <span>Firma del responsable: <i></i></span>
+        <span>Revisado por: <i></i></span>
+      </footer>
+    </section>
+  {% else %}
+    <section class="cafe-panel cafe-empty-state">
+      <div>
+        <strong>No hay productos activos para imprimir</strong>
+        <p>Agrega o activa productos para que aparezcan en la hoja diaria.</p>
+      </div>
+      <a class="btn" href="{% url 'core:cafe_product_create' %}">Agregar producto</a>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

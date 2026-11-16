@@ -3,6 +3,7 @@
 {% block title %}{{ title }} - SchoolAdmin Lite{% endblock %}
 
 {% block content %}
+{% if cafe_module %}<main class="cafe-workspace">{% endif %}
 <section class="page-header">
   <div>
     <p class="eyebrow">{{ section_label }}</p>
@@ -18,8 +19,9 @@
     </div>
   {% endif %}
 </section>
+{% if cafe_module %}{% include "core/partials/cafe_navigation.html" %}{% endif %}
 
-<form class="toolbar" method="get">
+<form class="toolbar{% if cafe_module %} cafe-list-toolbar{% endif %}" method="get">
   {% if can_filter_school_year %}
     <label class="toolbar-label" for="school-year-filter">Ano escolar</label>
     <select id="school-year-filter" name="school_year" class="form-control">
@@ -46,14 +48,23 @@
       {% endfor %}
     </select>
   {% endif %}
-  <input type="search" name="q" value="{{ query }}" placeholder="{{ search_placeholder }}">
-  <button type="submit">Filtrar</button>
-  {% if query or selected_teacher_id %}
+  <input type="search" name="q" value="{{ query }}" placeholder="{{ search_placeholder }}" aria-label="{{ search_placeholder }}">
+  <button type="submit">{% if cafe_module %}Buscar{% else %}Filtrar{% endif %}</button>
+  {% if query or selected_teacher_id or selected_movement_type %}
     <a class="btn-secondary" href=".">Limpiar</a>
   {% endif %}
 </form>
 
-<section class="table-panel">
+<section class="table-panel{% if cafe_module %} cafe-panel cafe-list-panel{% endif %}">
+  {% if cafe_module %}
+    <div class="cafe-panel-heading">
+      <div>
+        <h2>{{ title }}</h2>
+        <p>{{ paginator.count }} registros en el catalogo</p>
+      </div>
+    </div>
+  {% endif %}
+  {% if cafe_module %}<div class="cafe-table-scroll">{% endif %}
   <table>
     <thead>
       <tr>
@@ -248,6 +259,7 @@
       {% endfor %}
     </tbody>
   </table>
+  {% if cafe_module %}</div>{% endif %}
 </section>
 
 {% if is_paginated %}
@@ -261,4 +273,5 @@
     {% endif %}
   </nav>
 {% endif %}
+{% if cafe_module %}</main>{% endif %}
 {% endblock %}

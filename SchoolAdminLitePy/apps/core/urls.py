@@ -83,6 +83,7 @@ urlpatterns = [
     path("administracion/materiales/movimientos/nuevo/", views.ConsumableMovementCreateView.as_view(), name="consumable_movement_create"),
     path("administracion/materiales/movimientos/<int:pk>/editar/", views.ConsumableMovementUpdateView.as_view(), name="consumable_movement_update"),
     path("administracion/cafeteria/", views.CafeReportView.as_view(), name="cafe_report"),
+    path("administracion/cafeteria/ventas/hoja-imprimible/", views.CafeSalesSheetView.as_view(), name="cafe_sales_sheet"),
     path("administracion/cafeteria/categorias/", views.CafeCategoryListView.as_view(), name="cafe_category_list"),
     path("administracion/cafeteria/categorias/nueva/", views.CafeCategoryCreateView.as_view(), name="cafe_category_create"),
     path("administracion/cafeteria/categorias/<int:pk>/editar/", views.CafeCategoryUpdateView.as_view(), name="cafe_category_update"),
