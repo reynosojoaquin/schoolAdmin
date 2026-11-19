@@ -13,10 +13,10 @@
   </section>
   {% include "core/partials/cafe_navigation.html" %}
   <section class="cafe-panel">
-    <div class="cafe-panel-heading"><div><h2>Historial de compras</h2><p>Las compras aplicadas no se pueden editar ni eliminar.</p></div></div>
+    <div class="cafe-panel-heading"><div><h2>Historial de compras</h2><p>Las correcciones conservan la compra original y registran los cambios en el historial.</p></div></div>
     <div class="cafe-table-scroll">
       <table class="cafe-table">
-        <thead><tr><th>Fecha</th><th>Factura</th><th>Proveedor</th><th>Ubicación</th><th>Productos</th><th>Total</th><th>Estado</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Factura</th><th>Proveedor</th><th>Ubicación</th><th>Productos</th><th>Total</th><th>Estado</th>{% if can_edit_purchases %}<th>Acciones</th>{% endif %}</tr></thead>
         <tbody>
           {% for purchase in purchases %}
             <tr>
@@ -26,10 +26,22 @@
               <td>{{ purchase.location }}</td>
               <td>{% for line in purchase.lines.all %}{{ line.product.name }} ({{ line.received_quantity|floatformat:0 }}){% if not forloop.last %}, {% endif %}{% endfor %}</td>
               <td>RD$ {{ purchase.total_amount|floatformat:2 }}</td>
-              <td>{{ purchase.get_status_display }}</td>
+              <td>
+                {{ purchase.get_status_display }}
+                {% if purchase.reversal_reason %}<small>{{ purchase.reversal_reason }}</small>{% endif %}
+                {% if purchase.correction_of %}<small>Corrección de compra #{{ purchase.correction_of_id }}</small>{% endif %}
+              </td>
+              {% if can_edit_purchases %}
+                <td>
+                  {% if purchase.status == "posted" %}
+                    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_purchase_correct' purchase.pk %}">Corregir</a>
+                    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_purchase_reverse' purchase.pk %}">Anular</a>
+                  {% else %}—{% endif %}
+                </td>
+              {% endif %}
             </tr>
           {% empty %}
-            <tr><td colspan="7">Todavía no hay compras registradas.</td></tr>
+            <tr><td colspan="{% if can_edit_purchases %}8{% else %}7{% endif %}">Todavía no hay compras registradas.</td></tr>
           {% endfor %}
         </tbody>
       </table>

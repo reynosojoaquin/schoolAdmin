@@ -1068,9 +1068,11 @@ class CafeStockBalance(TimeStampedModel):
 class CafePurchase(TimeStampedModel):
     STATUS_DRAFT = "draft"
     STATUS_POSTED = "posted"
+    STATUS_REVERSED = "reversed"
     STATUS_CHOICES = [
         (STATUS_DRAFT, "Borrador"),
         (STATUS_POSTED, "Aplicada"),
+        (STATUS_REVERSED, "Revertida"),
     ]
 
     supplier = models.ForeignKey(
@@ -1106,6 +1108,24 @@ class CafePurchase(TimeStampedModel):
         related_name="cafe_inventory_purchases",
     )
     posted_at = models.DateTimeField("fecha de aplicacion", null=True, blank=True)
+    correction_of = models.OneToOneField(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="replacement_purchase",
+        verbose_name="compra corregida",
+    )
+    reversal_reason = models.CharField("motivo de reversión", max_length=240, blank=True)
+    reversed_at = models.DateTimeField("fecha de reversión", null=True, blank=True)
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_purchases_reversed",
+        verbose_name="revertida por",
+    )
 
     class Meta:
         ordering = ["-date", "-id"]
@@ -1117,16 +1137,16 @@ class CafePurchase(TimeStampedModel):
 
     def save(self, *args, **kwargs):
         if self.pk and CafePurchase.objects.filter(
-            pk=self.pk, status=self.STATUS_POSTED
+            pk=self.pk, status__in=[self.STATUS_POSTED, self.STATUS_REVERSED]
         ).exists():
-            raise ValidationError("Una compra aplicada no se puede editar.")
+            raise ValidationError("Una compra aplicada o revertida no se puede editar.")
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         if CafePurchase.objects.filter(
-            pk=self.pk, status=self.STATUS_POSTED
+            pk=self.pk, status__in=[self.STATUS_POSTED, self.STATUS_REVERSED]
         ).exists():
-            raise ValidationError("Una compra aplicada no se puede eliminar.")
+            raise ValidationError("Una compra aplicada o revertida no se puede eliminar.")
         return super().delete(*args, **kwargs)
 
 
@@ -1174,6 +1194,13 @@ class CafePurchaseLine(TimeStampedModel):
         decimal_places=6,
         default=0,
     )
+    average_cost_before = models.DecimalField(
+        "costo promedio anterior",
+        max_digits=16,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = ["id"]
@@ -1185,10 +1212,19 @@ class CafePurchaseLine(TimeStampedModel):
 
     def save(self, *args, **kwargs):
         if self.purchase_id and CafePurchase.objects.filter(
-            pk=self.purchase_id, status=CafePurchase.STATUS_POSTED
+            pk=self.purchase_id,
+            status__in=[CafePurchase.STATUS_POSTED, CafePurchase.STATUS_REVERSED],
         ).exists():
-            raise ValidationError("No se puede editar el detalle de una compra aplicada.")
+            raise ValidationError("No se puede editar el detalle de una compra aplicada o revertida.")
         super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if CafePurchase.objects.filter(
+            pk=self.purchase_id,
+            status__in=[CafePurchase.STATUS_POSTED, CafePurchase.STATUS_REVERSED],
+        ).exists():
+            raise ValidationError("No se puede eliminar el detalle de una compra aplicada o revertida.")
+        return super().delete(*args, **kwargs)
 
 
 class CafeTransfer(TimeStampedModel):
@@ -1593,6 +1629,7 @@ class CafeStockAdjustment(TimeStampedModel):
 class CafeInventoryMovement(TimeStampedModel):
     TYPE_OPENING = "opening"
     TYPE_PURCHASE = "purchase"
+    TYPE_PURCHASE_REVERSAL = "purchase_reversal"
     TYPE_TRANSFER_IN = "transfer_in"
     TYPE_TRANSFER_OUT = "transfer_out"
     TYPE_WASTE = "waste"
@@ -1601,6 +1638,7 @@ class CafeInventoryMovement(TimeStampedModel):
     TYPE_CHOICES = [
         (TYPE_OPENING, "Existencia inicial"),
         (TYPE_PURCHASE, "Compra"),
+        (TYPE_PURCHASE_REVERSAL, "Reversión de compra"),
         (TYPE_TRANSFER_IN, "Traspaso recibido"),
         (TYPE_TRANSFER_OUT, "Traspaso enviado"),
         (TYPE_WASTE, "Merma"),

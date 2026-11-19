@@ -25,6 +25,7 @@ from apps.core.models import (
     CafeStockBalance,
     CafeTransfer,
     CafeWasteRecord,
+    CafeMovement,
 )
 
 
@@ -153,6 +154,8 @@ def post_purchase(purchase_id: int, *, user=None) -> CafePurchase:
             old_cost = product.average_unit_cost
             if old_cost == ZERO and old_total:
                 old_cost = product.purchase_price
+            line.average_cost_before = old_cost
+            line.save(update_fields=["average_cost_before", "updated_at"])
             new_average = calculate_weighted_average_cost(
                 old_total, old_cost, quantity, unit_cost
             )
@@ -193,6 +196,202 @@ def post_purchase(purchase_id: int, *, user=None) -> CafePurchase:
                 "updated_at",
             ]
         )
+        return purchase
+
+
+def reverse_purchase(
+    purchase_id: int,
+    *,
+    reason: str,
+    user=None,
+) -> CafePurchase:
+    reason = reason.strip()
+    if not reason:
+        raise ValidationError({"reason": "Indica por que se revierte la compra."})
+
+    with transaction.atomic():
+        purchase = CafePurchase.objects.select_for_update().get(pk=purchase_id)
+        if purchase.status != CafePurchase.STATUS_POSTED:
+            raise ValidationError("Solo se pueden revertir compras aplicadas.")
+        if purchase.posted_at is None:
+            raise ValidationError(
+                "La compra no tiene fecha de aplicación en el historial."
+            )
+        lines = list(
+            purchase.lines.select_related("product")
+            .order_by("product_id", "pk")
+        )
+        if not lines:
+            raise ValidationError("La compra aplicada no tiene detalles que revertir.")
+
+        product_ids = {line.product_id for line in lines}
+        products = _lock_products(product_ids)
+        latest_purchase_movements = {}
+
+        for line in lines:
+            movements = list(
+                CafeInventoryMovement.objects.filter(purchase_line=line).order_by(
+                    "created_at", "pk"
+                )
+            )
+            purchase_movements = [
+                movement
+                for movement in movements
+                if movement.movement_type == CafeInventoryMovement.TYPE_PURCHASE
+            ]
+            if len(purchase_movements) != 1:
+                raise ValidationError(
+                    f"No se puede revertir la línea de {line.product.name}: "
+                    "el historial de entradas está incompleto."
+                )
+            movement = purchase_movements[0]
+            if movement.quantity_delta != line.received_quantity:
+                raise ValidationError(
+                    f"No se puede revertir la línea de {line.product.name}: "
+                    "la cantidad del movimiento no coincide con la compra."
+                )
+            latest_for_product = latest_purchase_movements.get(line.product_id)
+            if latest_for_product is None or (
+                movement.created_at,
+                movement.pk,
+            ) > (latest_for_product.created_at, latest_for_product.pk):
+                latest_purchase_movements[line.product_id] = movement
+
+        if not latest_purchase_movements:
+            raise ValidationError("La compra no tiene entradas de inventario registradas.")
+
+        if CafeInventoryCut.objects.filter(
+            location_id__in={line.purchase.location_id for line in lines},
+            status=CafeInventoryCut.STATUS_OPEN,
+        ).exists():
+            raise ValidationError(
+                "No se puede revertir mientras haya un corte abierto en la "
+                "ubicación de recepción."
+            )
+
+        for product_id, latest_movement in latest_purchase_movements.items():
+            later_movements = CafeInventoryMovement.objects.filter(
+                product_id=product_id,
+            ).filter(
+                Q(created_at__gt=latest_movement.created_at)
+                | Q(
+                    created_at=latest_movement.created_at,
+                    pk__gt=latest_movement.pk,
+                )
+            ).exclude(
+                movement_type=CafeInventoryMovement.TYPE_PURCHASE,
+                purchase_line__purchase=purchase,
+            )
+            if later_movements.exists():
+                raise ValidationError(
+                    "No se puede revertir: uno o más productos tienen movimientos "
+                    "posteriores. Registra un ajuste auditado o cierra el periodo primero."
+                )
+
+        later_legacy_movements = CafeMovement.objects.filter(
+            product_id__in=product_ids,
+            created_at__gt=purchase.posted_at,
+        )
+        if later_legacy_movements.exists():
+            raise ValidationError(
+                "No se puede revertir: hay movimientos del historial anterior "
+                "posteriores a esta compra."
+            )
+
+        for product_id, product in products.items():
+            product_lines = [line for line in lines if line.product_id == product_id]
+            line_ids = [line.pk for line in product_lines]
+            product_movements = list(
+                CafeInventoryMovement.objects.filter(
+                    purchase_line_id__in=line_ids,
+                    movement_type=CafeInventoryMovement.TYPE_PURCHASE,
+                )
+            )
+            location_ids = {movement.location_id for movement in product_movements}
+            if len(location_ids) != 1:
+                raise ValidationError(
+                    f"No se puede revertir la compra de {product.name}: "
+                    "las entradas están distribuidas en varias ubicaciones."
+                )
+            location_id = location_ids.pop()
+            balance = CafeStockBalance.objects.select_for_update().filter(
+                product=product,
+                location_id=location_id,
+            ).first()
+            if balance is None:
+                raise ValidationError(
+                    f"No existe el saldo de inventario de {product.name}."
+                )
+            received_quantity = sum(
+                (line.received_quantity for line in product_lines), ZERO
+            )
+            if balance.quantity < received_quantity:
+                raise ValidationError(
+                    f"No se puede revertir: quedan {balance.quantity} unidades de "
+                    f"{product.name} en {balance.location}, menos de las "
+                    f"{received_quantity} unidades recibidas en esta compra."
+                )
+
+            first_line = min(product_lines, key=lambda line: line.pk)
+            previous_average_cost = first_line.average_cost_before
+            if previous_average_cost is None:
+                first_movement = min(
+                    (
+                        movement
+                        for movement in product_movements
+                    ),
+                    key=lambda movement: (movement.created_at, movement.pk),
+                )
+                previous_inventory = CafeInventoryMovement.objects.filter(
+                    product=product,
+                ).filter(
+                    Q(created_at__lt=first_movement.created_at)
+                    | Q(
+                        created_at=first_movement.created_at,
+                        pk__lt=first_movement.pk,
+                    )
+                ).exclude(
+                    movement_type=CafeInventoryMovement.TYPE_PURCHASE,
+                    purchase_line__purchase=purchase,
+                )
+                previous_legacy = CafeMovement.objects.filter(
+                    product=product,
+                    created_at__lte=purchase.posted_at,
+                )
+                if previous_inventory.exists() or previous_legacy.exists():
+                    raise ValidationError(
+                        f"No se puede revertir {product.name}: falta el costo "
+                        "promedio histórico y existen movimientos previos."
+                    )
+                previous_average_cost = ZERO
+
+            balance.quantity -= received_quantity
+            balance.save(update_fields=["quantity", "updated_at"])
+            _sync_legacy_stock(product)
+            product.average_unit_cost = previous_average_cost
+            product.save(update_fields=["average_unit_cost", "updated_at"])
+
+            for line in product_lines:
+                CafeInventoryMovement.objects.create(
+                    product=product,
+                    location=balance.location,
+                    movement_type=CafeInventoryMovement.TYPE_PURCHASE_REVERSAL,
+                    quantity_delta=-line.received_quantity,
+                    unit_cost=line.unit_cost,
+                    effective_date=date.today(),
+                    purchase_line=line,
+                    recorded_by=user,
+                    notes=f"Reversión de compra #{purchase.pk}: {reason}",
+                )
+
+        CafePurchase.objects.filter(pk=purchase.pk).update(
+            status=CafePurchase.STATUS_REVERSED,
+            reversal_reason=reason,
+            reversed_at=timezone.now(),
+            reversed_by=user,
+            updated_at=timezone.now(),
+        )
+        purchase.refresh_from_db()
         return purchase
 
 

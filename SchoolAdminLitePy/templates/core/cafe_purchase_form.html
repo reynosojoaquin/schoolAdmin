@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 
-{% block title %}Registrar compra - Cafeteria{% endblock %}
+{% block title %}{% if is_correction %}Corregir compra{% else %}Registrar compra{% endif %} - Cafeteria{% endblock %}
 
 {% block content %}
 <main class="cafe-workspace">
   <section class="page-header cafe-page-header">
-    <div><p class="eyebrow">Administrativo / Cafeteria / Compras</p><h1>Registrar compra</h1><p>Indica la presentación comprada; el sistema la convierte a unidades terminadas.</p></div>
+    <div><p class="eyebrow">Administrativo / Cafeteria / Compras</p><h1>{% if is_correction %}Corregir compra #{{ purchase.pk }}{% else %}Registrar compra{% endif %}</h1><p>Indica la presentación comprada; el sistema la convierte a unidades terminadas.</p></div>
     <a class="btn cafe-button-secondary" href="{% url 'core:cafe_purchase_list' %}">Volver a compras</a>
   </section>
   {% include "core/partials/cafe_navigation.html" %}
@@ -13,7 +13,7 @@
     {% csrf_token %}
     {% if form.non_field_errors %}<div class="cafe-form-error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
     <section class="cafe-panel">
-      <div class="cafe-panel-heading"><div><h2>Datos de la compra</h2><p>Los campos con errores deben corregirse antes de aplicar.</p></div></div>
+      <div class="cafe-panel-heading"><div><h2>Datos de la compra</h2><p>{% if is_correction %}La compra original se conservará como revertida y esta versión quedará vinculada como corrección.{% else %}Los campos con errores deben corregirse antes de aplicar.{% endif %}</p></div></div>
       <div class="cafe-entry-grid">
         {% for field in form %}
           <div class="cafe-field {% if field.name == 'notes' %}cafe-field-wide{% endif %}">
@@ -43,7 +43,7 @@
       </div>
     </section>
     <div class="cafe-submit-row">
-      <button type="submit">Aplicar compra y actualizar inventario</button>
+      <button type="submit">{% if is_correction %}Guardar corrección y actualizar inventario{% else %}Aplicar compra y actualizar inventario{% endif %}</button>
       <a class="btn-secondary" href="{% url 'core:cafe_purchase_list' %}">Cancelar</a>
     </div>
   </form>

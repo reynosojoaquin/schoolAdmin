@@ -63,6 +63,26 @@ class CafePurchaseForm(CafeFormMixin, forms.Form):
         self.apply_widgets()
 
 
+class CafePurchaseCorrectionForm(CafePurchaseForm):
+    reason = forms.CharField(
+        label="Motivo de la corrección",
+        max_length=240,
+        help_text="Quedará guardado en el historial de la compra.",
+    )
+
+
+class CafePurchaseReversalForm(CafeFormMixin, forms.Form):
+    reason = forms.CharField(
+        label="Motivo de anulación",
+        max_length=240,
+        help_text="Explica por qué la compra debe revertirse.",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.apply_widgets()
+
+
 class CafePurchaseLineForm(CafeFormMixin, forms.Form):
     product = forms.ModelChoiceField(
         label="Producto terminado",
@@ -116,6 +136,13 @@ class CafePurchaseLineForm(CafeFormMixin, forms.Form):
 CafePurchaseLineFormSet = formset_factory(
     CafePurchaseLineForm,
     extra=2,
+    min_num=1,
+    validate_min=True,
+)
+
+CafePurchaseEditLineFormSet = formset_factory(
+    CafePurchaseLineForm,
+    extra=0,
     min_num=1,
     validate_min=True,
 )

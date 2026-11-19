@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -7,6 +7,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.urls import reverse
 from django.test import TestCase, TransactionTestCase
 from django.contrib.auth.models import User
+from django.utils import timezone
 
 from apps.core.cafeteria.domain import (
     calculate_cut,
@@ -23,6 +24,7 @@ from apps.core.cafeteria.services import (
     record_cut_revenue,
     record_physical_count,
     record_waste,
+    reverse_purchase,
 )
 from apps.core.models import (
     CafeCategory,
@@ -166,6 +168,144 @@ class CafeInventoryServiceTests(TestCase):
         with self.assertRaises(ValidationError):
             post_purchase(purchase.pk)
         self.assertEqual(CafeInventoryMovement.objects.filter(purchase_line=line).count(), 1)
+
+    def test_purchase_reversal_restores_stock_cost_and_audit_history(self):
+        purchase = self.make_purchase(
+            packages="2", units_per_package="12", package_cost="60.00"
+        )
+        post_purchase(purchase.pk)
+        line = purchase.lines.get()
+
+        reversed_purchase = reverse_purchase(
+            purchase.pk,
+            reason="La compra no ocurrió.",
+        )
+
+        balance = CafeStockBalance.objects.get(
+            product=self.product,
+            location=self.location,
+        )
+        self.product.refresh_from_db()
+        line.refresh_from_db()
+        self.assertEqual(reversed_purchase.status, CafePurchase.STATUS_REVERSED)
+        self.assertEqual(reversed_purchase.reversal_reason, "La compra no ocurrió.")
+        self.assertEqual(balance.quantity, Decimal("10.000"))
+        self.assertEqual(self.product.stock_quantity, 10)
+        self.assertEqual(self.product.average_unit_cost, Decimal("2.500000"))
+        self.assertEqual(line.average_cost_before, Decimal("2.500000"))
+        self.assertEqual(
+            CafeInventoryMovement.objects.filter(
+                purchase_line=line,
+                movement_type=CafeInventoryMovement.TYPE_PURCHASE_REVERSAL,
+                quantity_delta=Decimal("-24.000"),
+            ).count(),
+            1,
+        )
+
+    def test_purchase_reversal_without_legacy_cost_snapshot_requires_no_prior_stock(self):
+        self.product.stock_quantity = 0
+        self.product.save(update_fields=["stock_quantity"])
+        purchase = self.make_purchase(
+            packages="1", units_per_package="12", package_cost="60.00"
+        )
+        post_purchase(purchase.pk)
+        purchase.lines.update(average_cost_before=None)
+
+        reverse_purchase(purchase.pk, reason="Compra duplicada.")
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 0)
+        self.assertEqual(self.product.average_unit_cost, Decimal("0"))
+
+    def test_purchase_reversal_rejects_products_with_later_movements(self):
+        purchase = self.make_purchase(
+            packages="2", units_per_package="12", package_cost="60.00"
+        )
+        post_purchase(purchase.pk)
+        record_waste(
+            product_id=self.product.pk,
+            location_id=self.location.pk,
+            quantity=Decimal("1"),
+            reason="Producto dañado",
+        )
+
+        with self.assertRaises(ValidationError):
+            reverse_purchase(purchase.pk, reason="Compra incorrecta.")
+
+        purchase.refresh_from_db()
+        self.assertEqual(purchase.status, CafePurchase.STATUS_POSTED)
+        self.assertEqual(
+            CafeStockBalance.objects.get(
+                product=self.product,
+                location=self.location,
+            ).quantity,
+            Decimal("33.000"),
+        )
+
+    def test_purchase_reversal_checks_later_movements_per_product(self):
+        second_product = CafeProduct.objects.create(
+            name="Jugo empacado",
+            category=self.category,
+            purchase_price=Decimal("3.00"),
+            sale_price=Decimal("5.00"),
+            stock_quantity=0,
+        )
+        purchase = CafePurchase.objects.create(
+            supplier=self.supplier,
+            location=self.location,
+        )
+        first_line = CafePurchaseLine.objects.create(
+            purchase=purchase,
+            product=self.product,
+            purchase_unit="caja",
+            package_quantity=Decimal("1"),
+            base_units_per_package=Decimal("12"),
+            package_cost=Decimal("30.00"),
+        )
+        CafePurchaseLine.objects.create(
+            purchase=purchase,
+            product=second_product,
+            purchase_unit="caja",
+            package_quantity=Decimal("1"),
+            base_units_per_package=Decimal("12"),
+            package_cost=Decimal("36.00"),
+        )
+        post_purchase(purchase.pk)
+        record_waste(
+            product_id=self.product.pk,
+            location_id=self.location.pk,
+            quantity=Decimal("1"),
+            reason="Producto dañado",
+        )
+
+        now = timezone.now()
+        CafeInventoryMovement.objects.filter(
+            purchase_line__purchase=purchase,
+            product=self.product,
+            movement_type=CafeInventoryMovement.TYPE_PURCHASE,
+        ).update(created_at=now - timedelta(seconds=3))
+        CafeInventoryMovement.objects.filter(
+            product=self.product,
+            movement_type=CafeInventoryMovement.TYPE_WASTE,
+        ).update(created_at=now - timedelta(seconds=2))
+        CafeInventoryMovement.objects.filter(
+            purchase_line__purchase=purchase,
+            product=second_product,
+            movement_type=CafeInventoryMovement.TYPE_PURCHASE,
+        ).update(created_at=now - timedelta(seconds=1))
+
+        with self.assertRaises(ValidationError):
+            reverse_purchase(purchase.pk, reason="Compra incorrecta.")
+
+        purchase.refresh_from_db()
+        self.assertEqual(purchase.status, CafePurchase.STATUS_POSTED)
+        self.assertEqual(
+            CafeInventoryMovement.objects.filter(
+                purchase_line=first_line,
+                movement_type=CafeInventoryMovement.TYPE_PURCHASE_REVERSAL,
+            ).count(),
+            0,
+        )
 
     def test_invalid_purchase_conversion_rolls_back_without_stock_change(self):
         purchase = self.make_purchase(
@@ -371,6 +511,108 @@ class CafeInventoryWorkflowViewTests(TestCase):
         self.assertEqual(balance.quantity, Decimal("24.000"))
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock_quantity, 24)
+
+    def test_administrator_correction_reverses_original_and_posts_replacement(self):
+        create_response = self.client.post(
+            reverse("core:cafe_purchase_create"),
+            {
+                "supplier": self.supplier.pk,
+                "location": self.location.pk,
+                "date": date.today().isoformat(),
+                "invoice_number": "F-ORIGINAL",
+                "notes": "",
+                "lines-TOTAL_FORMS": "1",
+                "lines-INITIAL_FORMS": "0",
+                "lines-MIN_NUM_FORMS": "1",
+                "lines-MAX_NUM_FORMS": "1000",
+                "lines-0-product": self.product.pk,
+                "lines-0-purchase_unit": "Caja",
+                "lines-0-package_quantity": "2",
+                "lines-0-base_units_per_package": "12",
+                "lines-0-package_cost": "60.00",
+            },
+        )
+        self.assertRedirects(create_response, reverse("core:cafe_purchase_list"))
+        original = CafePurchase.objects.get(invoice_number="F-ORIGINAL")
+
+        get_response = self.client.get(
+            reverse("core:cafe_purchase_correct", kwargs={"pk": original.pk})
+        )
+        self.assertEqual(get_response.status_code, 200)
+        self.assertContains(get_response, "Corregir compra")
+
+        response = self.client.post(
+            reverse("core:cafe_purchase_correct", kwargs={"pk": original.pk}),
+            {
+                "supplier": self.supplier.pk,
+                "location": self.location.pk,
+                "date": date.today().isoformat(),
+                "invoice_number": "F-CORREGIDA",
+                "notes": "",
+                "reason": "La cantidad original era incorrecta.",
+                "lines-TOTAL_FORMS": "1",
+                "lines-INITIAL_FORMS": "1",
+                "lines-MIN_NUM_FORMS": "1",
+                "lines-MAX_NUM_FORMS": "1000",
+                "lines-0-product": self.product.pk,
+                "lines-0-purchase_unit": "Caja",
+                "lines-0-package_quantity": "1",
+                "lines-0-base_units_per_package": "12",
+                "lines-0-package_cost": "30.00",
+            },
+        )
+
+        self.assertRedirects(response, reverse("core:cafe_purchase_list"))
+        original.refresh_from_db()
+        replacement = CafePurchase.objects.get(invoice_number="F-CORREGIDA")
+        self.assertEqual(original.status, CafePurchase.STATUS_REVERSED)
+        self.assertEqual(
+            original.reversal_reason,
+            "La cantidad original era incorrecta.",
+        )
+        self.assertEqual(replacement.correction_of, original)
+        self.assertEqual(replacement.status, CafePurchase.STATUS_POSTED)
+        self.assertEqual(
+            CafeStockBalance.objects.get(
+                product=self.product,
+                location=self.location,
+            ).quantity,
+            Decimal("12.000"),
+        )
+
+    def test_administrator_can_anul_purchase_that_never_occurred(self):
+        purchase = CafePurchase.objects.create(
+            supplier=self.supplier,
+            location=self.location,
+            invoice_number="F-ANULAR",
+        )
+        CafePurchaseLine.objects.create(
+            purchase=purchase,
+            product=self.product,
+            purchase_unit="Caja",
+            package_quantity=Decimal("2"),
+            base_units_per_package=Decimal("12"),
+            package_cost=Decimal("60.00"),
+        )
+        post_purchase(purchase.pk, user=self.user)
+
+        response = self.client.post(
+            reverse("core:cafe_purchase_reverse", kwargs={"pk": purchase.pk}),
+            {"reason": "La compra nunca ocurrió."},
+        )
+
+        self.assertRedirects(response, reverse("core:cafe_purchase_list"))
+        purchase.refresh_from_db()
+        self.product.refresh_from_db()
+        self.assertEqual(purchase.status, CafePurchase.STATUS_REVERSED)
+        self.assertEqual(self.product.stock_quantity, 0)
+        self.assertEqual(
+            CafeInventoryMovement.objects.filter(
+                purchase_line__purchase=purchase,
+                movement_type=CafeInventoryMovement.TYPE_PURCHASE_REVERSAL,
+            ).count(),
+            1,
+        )
 
     def test_purchase_form_rejects_fractional_finished_product_packages(self):
         response = self.client.post(

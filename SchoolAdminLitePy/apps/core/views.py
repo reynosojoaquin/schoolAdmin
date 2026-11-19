@@ -73,8 +73,11 @@ from .cafeteria.forms import (
     CafeInventoryCutForm,
     CafeLocationForm,
     CafePhysicalCountsForm,
+    CafePurchaseCorrectionForm,
+    CafePurchaseEditLineFormSet,
     CafePurchaseForm,
     CafePurchaseLineFormSet,
+    CafePurchaseReversalForm,
     CafeRevenueForm,
     CafeStockAdjustmentForm,
     CafeTransferForm,
@@ -90,6 +93,7 @@ from .cafeteria.services import (
     record_physical_count,
     register_stock_adjustment,
     record_waste,
+    reverse_purchase,
 )
 from .cafeteria.domain import calculate_gross_operating_profit
 from .importers import commit_student_import, read_student_rows_from_excel
@@ -3753,8 +3757,9 @@ class CafePurchaseListView(CafeAccessMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["purchases"] = CafePurchase.objects.select_related(
-            "supplier", "location", "created_by"
+            "supplier", "location", "created_by", "correction_of"
         ).prefetch_related("lines__product")[:100]
+        context["can_edit_purchases"] = is_admin_user(self.request.user)
         return context
 
 
@@ -3807,6 +3812,159 @@ class CafePurchaseCreateView(CafeAccessMixin, TemplateView):
             )
 
         messages.success(request, "La compra se aplicó y actualizó las existencias.")
+        return redirect("core:cafe_purchase_list")
+
+
+class CafePurchaseCorrectionView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_purchase_form.html"
+
+    def test_func(self):
+        return super().test_func() and is_admin_user(self.request.user)
+
+    def get_purchase(self):
+        if not hasattr(self, "_purchase"):
+            self._purchase = get_object_or_404(
+                CafePurchase,
+                pk=self.kwargs["pk"],
+                status=CafePurchase.STATUS_POSTED,
+            )
+        return self._purchase
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        purchase = kwargs.get("purchase") or self.get_purchase()
+        context["purchase"] = purchase
+        context["is_correction"] = True
+        context.setdefault(
+            "form",
+            CafePurchaseCorrectionForm(
+                initial={
+                    "supplier": purchase.supplier_id,
+                    "location": purchase.location_id,
+                    "date": purchase.date,
+                    "invoice_number": purchase.invoice_number,
+                    "notes": purchase.notes,
+                }
+            ),
+        )
+        context.setdefault(
+            "line_formset",
+            CafePurchaseEditLineFormSet(
+                prefix="lines",
+                initial=[
+                    {
+                        "product": line.product_id,
+                        "purchase_unit": line.purchase_unit,
+                        "package_quantity": line.package_quantity,
+                        "base_units_per_package": line.base_units_per_package,
+                        "package_cost": line.package_cost,
+                    }
+                    for line in purchase.lines.all()
+                ],
+            ),
+        )
+        return context
+
+    def post(self, request, *args, **kwargs):
+        purchase = self.get_purchase()
+        form = CafePurchaseCorrectionForm(request.POST)
+        line_formset = CafePurchaseEditLineFormSet(request.POST, prefix="lines")
+        if not form.is_valid() or not line_formset.is_valid():
+            return self.render_to_response(
+                self.get_context_data(
+                    purchase=purchase,
+                    form=form,
+                    line_formset=line_formset,
+                )
+            )
+
+        try:
+            with transaction.atomic():
+                reverse_purchase(
+                    purchase.pk,
+                    reason=form.cleaned_data["reason"],
+                    user=request.user,
+                )
+                replacement = CafePurchase.objects.create(
+                    supplier=form.cleaned_data["supplier"],
+                    location=form.cleaned_data["location"],
+                    date=form.cleaned_data["date"],
+                    invoice_number=form.cleaned_data["invoice_number"].strip(),
+                    notes=form.cleaned_data["notes"].strip(),
+                    created_by=request.user,
+                    correction_of=purchase,
+                )
+                for line_data in line_formset.cleaned_data:
+                    if not line_data:
+                        continue
+                    CafePurchaseLine.objects.create(
+                        purchase=replacement,
+                        product=line_data["product"],
+                        purchase_unit=line_data["purchase_unit"].strip(),
+                        package_quantity=line_data["package_quantity"],
+                        base_units_per_package=line_data["base_units_per_package"],
+                        package_cost=line_data["package_cost"],
+                    )
+                post_purchase(replacement.pk, user=request.user)
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.render_to_response(
+                self.get_context_data(
+                    purchase=purchase,
+                    form=form,
+                    line_formset=line_formset,
+                )
+            )
+
+        messages.success(
+            request,
+            "La compra fue revertida y su corrección quedó aplicada en el historial.",
+        )
+        return redirect("core:cafe_purchase_list")
+
+
+class CafePurchaseReverseView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_purchase_reverse.html"
+
+    def test_func(self):
+        return super().test_func() and is_admin_user(self.request.user)
+
+    def get_purchase(self):
+        if not hasattr(self, "_purchase"):
+            self._purchase = get_object_or_404(
+                CafePurchase,
+                pk=self.kwargs["pk"],
+                status=CafePurchase.STATUS_POSTED,
+            )
+        return self._purchase
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["purchase"] = kwargs.get("purchase") or self.get_purchase()
+        context.setdefault("form", CafePurchaseReversalForm())
+        return context
+
+    def post(self, request, *args, **kwargs):
+        purchase = self.get_purchase()
+        form = CafePurchaseReversalForm(request.POST)
+        if not form.is_valid():
+            return self.render_to_response(
+                self.get_context_data(purchase=purchase, form=form)
+            )
+
+        try:
+            reverse_purchase(
+                purchase.pk,
+                reason=form.cleaned_data["reason"],
+                user=request.user,
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.render_to_response(
+                self.get_context_data(purchase=purchase, form=form)
+            )
+
+        messages.success(request, "La compra fue anulada y el inventario se actualizó.")
         return redirect("core:cafe_purchase_list")
 
 
