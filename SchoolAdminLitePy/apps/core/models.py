@@ -1,9 +1,11 @@
 from datetime import date
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, MinValueValidator
 from django.conf import settings
 from django.db import models, transaction
+from django.utils import timezone
 
 
 class TimeStampedModel(models.Model):
@@ -848,6 +850,19 @@ class CafeProduct(TimeStampedModel):
         verbose_name="categoria",
     )
     unit = models.CharField("unidad", max_length=40, default="unidad")
+    base_unit = models.CharField(
+        "unidad base",
+        max_length=4,
+        choices=[("ud", "Unidad")],
+        default="ud",
+    )
+    average_unit_cost = models.DecimalField(
+        "costo promedio unitario",
+        max_digits=16,
+        decimal_places=6,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
     purchase_price = models.DecimalField(
         "costo unitario",
         max_digits=10,
@@ -979,6 +994,707 @@ class CafeMovement(TimeStampedModel):
             product.stock_quantity = new_stock
             product.save(update_fields=["stock_quantity", "updated_at"])
             super().save(*args, **kwargs)
+
+
+class CafeLocation(TimeStampedModel):
+    name = models.CharField("nombre", max_length=100, unique=True)
+    active = models.BooleanField("activa", default=True)
+    is_default = models.BooleanField("ubicacion inicial", default=False)
+    notes = models.TextField("notas", blank=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "ubicacion de cafeteria"
+        verbose_name_plural = "ubicaciones de cafeteria"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["is_default"],
+                condition=models.Q(is_default=True),
+                name="cafe_single_default_location",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class CafeStockBalance(TimeStampedModel):
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="location_balances",
+        verbose_name="producto",
+    )
+    location = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="stock_balances",
+        verbose_name="ubicacion",
+    )
+    quantity = models.DecimalField(
+        "existencia",
+        max_digits=16,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    minimum_quantity = models.DecimalField(
+        "existencia minima",
+        max_digits=16,
+        decimal_places=3,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+
+    class Meta:
+        ordering = ["product__name", "location__name"]
+        verbose_name = "existencia por ubicacion"
+        verbose_name_plural = "existencias por ubicacion"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "location"],
+                name="cafe_unique_product_location",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=0),
+                name="cafe_stock_balance_nonnegative",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.product} - {self.location}: {self.quantity} {self.product.base_unit}"
+
+
+class CafePurchase(TimeStampedModel):
+    STATUS_DRAFT = "draft"
+    STATUS_POSTED = "posted"
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, "Borrador"),
+        (STATUS_POSTED, "Aplicada"),
+    ]
+
+    supplier = models.ForeignKey(
+        CafeSupplier,
+        on_delete=models.PROTECT,
+        related_name="inventory_purchases",
+        verbose_name="proveedor",
+    )
+    location = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="purchases",
+        verbose_name="ubicacion de recepcion",
+    )
+    date = models.DateField("fecha", default=date.today)
+    invoice_number = models.CharField("factura", max_length=120, blank=True)
+    status = models.CharField(
+        "estado", max_length=10, choices=STATUS_CHOICES, default=STATUS_DRAFT
+    )
+    total_amount = models.DecimalField(
+        "total",
+        max_digits=14,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    notes = models.TextField("notas", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_inventory_purchases",
+    )
+    posted_at = models.DateTimeField("fecha de aplicacion", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        verbose_name = "compra de cafeteria"
+        verbose_name_plural = "compras de cafeteria"
+
+    def __str__(self):
+        return self.invoice_number or f"Compra #{self.pk or 'nueva'}"
+
+    def save(self, *args, **kwargs):
+        if self.pk and CafePurchase.objects.filter(
+            pk=self.pk, status=self.STATUS_POSTED
+        ).exists():
+            raise ValidationError("Una compra aplicada no se puede editar.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if CafePurchase.objects.filter(
+            pk=self.pk, status=self.STATUS_POSTED
+        ).exists():
+            raise ValidationError("Una compra aplicada no se puede eliminar.")
+        return super().delete(*args, **kwargs)
+
+
+class CafePurchaseLine(TimeStampedModel):
+    purchase = models.ForeignKey(
+        CafePurchase,
+        on_delete=models.CASCADE,
+        related_name="lines",
+        verbose_name="compra",
+    )
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="purchase_lines",
+        verbose_name="producto terminado",
+    )
+    purchase_unit = models.CharField("presentacion de compra", max_length=80)
+    package_quantity = models.DecimalField(
+        "cantidad de paquetes",
+        max_digits=14,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    base_units_per_package = models.DecimalField(
+        "unidades por paquete",
+        max_digits=14,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    package_cost = models.DecimalField(
+        "costo por paquete",
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
+    received_quantity = models.DecimalField(
+        "cantidad recibida en unidad base",
+        max_digits=16,
+        decimal_places=3,
+        default=0,
+    )
+    unit_cost = models.DecimalField(
+        "costo unitario aplicado",
+        max_digits=16,
+        decimal_places=6,
+        default=0,
+    )
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "detalle de compra de cafeteria"
+        verbose_name_plural = "detalles de compra de cafeteria"
+
+    def __str__(self):
+        return f"{self.product}: {self.package_quantity} {self.purchase_unit}"
+
+    def save(self, *args, **kwargs):
+        if self.purchase_id and CafePurchase.objects.filter(
+            pk=self.purchase_id, status=CafePurchase.STATUS_POSTED
+        ).exists():
+            raise ValidationError("No se puede editar el detalle de una compra aplicada.")
+        super().save(*args, **kwargs)
+
+
+class CafeTransfer(TimeStampedModel):
+    STATUS_DRAFT = "draft"
+    STATUS_POSTED = "posted"
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, "Borrador"),
+        (STATUS_POSTED, "Aplicado"),
+    ]
+
+    source = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="transfers_out",
+        verbose_name="ubicacion de origen",
+    )
+    destination = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="transfers_in",
+        verbose_name="ubicacion de destino",
+    )
+    date = models.DateField("fecha", default=date.today)
+    status = models.CharField(
+        "estado", max_length=10, choices=STATUS_CHOICES, default=STATUS_DRAFT
+    )
+    notes = models.TextField("notas", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_inventory_transfers",
+    )
+    posted_at = models.DateTimeField("fecha de aplicacion", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+        verbose_name = "traspaso de cafeteria"
+        verbose_name_plural = "traspasos de cafeteria"
+
+    def clean(self):
+        super().clean()
+        if self.source_id and self.source_id == self.destination_id:
+            raise ValidationError({"destination": "El origen y el destino deben ser distintos."})
+
+    def save(self, *args, **kwargs):
+        if self.pk and CafeTransfer.objects.filter(
+            pk=self.pk, status=self.STATUS_POSTED
+        ).exists():
+            raise ValidationError("Un traspaso aplicado no se puede editar.")
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if CafeTransfer.objects.filter(
+            pk=self.pk, status=self.STATUS_POSTED
+        ).exists():
+            raise ValidationError("Un traspaso aplicado no se puede eliminar.")
+        return super().delete(*args, **kwargs)
+
+
+class CafeTransferLine(TimeStampedModel):
+    transfer = models.ForeignKey(
+        CafeTransfer,
+        on_delete=models.CASCADE,
+        related_name="lines",
+        verbose_name="traspaso",
+    )
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="transfer_lines",
+        verbose_name="producto terminado",
+    )
+    quantity = models.DecimalField(
+        "cantidad",
+        max_digits=16,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "detalle de traspaso de cafeteria"
+        verbose_name_plural = "detalles de traspaso de cafeteria"
+
+    def save(self, *args, **kwargs):
+        if self.transfer_id and CafeTransfer.objects.filter(
+            pk=self.transfer_id, status=CafeTransfer.STATUS_POSTED
+        ).exists():
+            raise ValidationError("No se puede editar el detalle de un traspaso aplicado.")
+        super().save(*args, **kwargs)
+
+
+class CafeInventoryCut(TimeStampedModel):
+    PERIOD_SHIFT = "shift"
+    PERIOD_DAY = "day"
+    PERIOD_WEEK = "week"
+    PERIOD_CHOICES = [
+        (PERIOD_SHIFT, "Turno"),
+        (PERIOD_DAY, "Dia"),
+        (PERIOD_WEEK, "Semana"),
+    ]
+    STATUS_OPEN = "open"
+    STATUS_CLOSED = "closed"
+    STATUS_CHOICES = [
+        (STATUS_OPEN, "Abierto"),
+        (STATUS_CLOSED, "Cerrado"),
+    ]
+
+    location = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="inventory_cuts",
+        verbose_name="ubicacion",
+    )
+    period_type = models.CharField(
+        "periodo", max_length=8, choices=PERIOD_CHOICES, default=PERIOD_DAY
+    )
+    label = models.CharField("turno o referencia", max_length=100, blank=True)
+    status = models.CharField(
+        "estado", max_length=8, choices=STATUS_CHOICES, default=STATUS_OPEN
+    )
+    opened_at = models.DateTimeField("apertura", default=timezone.now)
+    closed_at = models.DateTimeField("cierre", null=True, blank=True)
+    opened_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_cuts_opened",
+    )
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_cuts_closed",
+    )
+    notes = models.TextField("notas", blank=True)
+
+    class Meta:
+        ordering = ["-opened_at", "-id"]
+        verbose_name = "corte de inventario de cafeteria"
+        verbose_name_plural = "cortes de inventario de cafeteria"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["location"],
+                condition=models.Q(status="open"),
+                name="cafe_one_open_cut_per_location",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.location} - {self.get_period_type_display()} - {self.opened_at:%Y-%m-%d}"
+
+    def save(self, *args, **kwargs):
+        if self.pk and CafeInventoryCut.objects.filter(
+            pk=self.pk, status=self.STATUS_CLOSED
+        ).exists():
+            raise ValidationError("Un corte cerrado no se puede editar.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if CafeInventoryCut.objects.filter(
+            pk=self.pk, status=self.STATUS_CLOSED
+        ).exists():
+            raise ValidationError("Un corte cerrado no se puede eliminar.")
+        return super().delete(*args, **kwargs)
+
+
+class CafeInventoryCutLine(TimeStampedModel):
+    cut = models.ForeignKey(
+        CafeInventoryCut,
+        on_delete=models.CASCADE,
+        related_name="lines",
+        verbose_name="corte",
+    )
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="inventory_cut_lines",
+        verbose_name="producto terminado",
+    )
+    opening_quantity = models.DecimalField(
+        "existencia al abrir",
+        max_digits=16,
+        decimal_places=3,
+        default=0,
+    )
+    purchase_quantity = models.DecimalField(
+        "compras del periodo", max_digits=16, decimal_places=3, default=0
+    )
+    transfer_in_quantity = models.DecimalField(
+        "traspasos recibidos", max_digits=16, decimal_places=3, default=0
+    )
+    transfer_out_quantity = models.DecimalField(
+        "traspasos enviados", max_digits=16, decimal_places=3, default=0
+    )
+    documented_waste_quantity = models.DecimalField(
+        "merma documentada", max_digits=16, decimal_places=3, default=0
+    )
+    adjustment_quantity = models.DecimalField(
+        "ajustes auditados", max_digits=16, decimal_places=3, default=0
+    )
+    physical_quantity = models.DecimalField(
+        "existencia final contada",
+        max_digits=16,
+        decimal_places=3,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+    )
+    total_consumption = models.DecimalField(
+        "consumo total", max_digits=16, decimal_places=3, default=0
+    )
+    unexplained_shortage = models.DecimalField(
+        "faltante no justificado", max_digits=16, decimal_places=3, default=0
+    )
+    unit_cost_snapshot = models.DecimalField(
+        "costo unitario al cierre", max_digits=16, decimal_places=6, default=0
+    )
+    period_cost = models.DecimalField(
+        "costo del periodo", max_digits=14, decimal_places=2, default=0
+    )
+
+    class Meta:
+        ordering = ["product__name"]
+        verbose_name = "detalle de corte de cafeteria"
+        verbose_name_plural = "detalles de corte de cafeteria"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["cut", "product"],
+                name="cafe_unique_product_per_cut",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.cut_id and CafeInventoryCut.objects.filter(
+            pk=self.cut_id, status=CafeInventoryCut.STATUS_CLOSED
+        ).exists():
+            raise ValidationError("No se puede editar el detalle de un corte cerrado.")
+        super().save(*args, **kwargs)
+
+
+class CafeRevenueClosure(TimeStampedModel):
+    cut = models.OneToOneField(
+        CafeInventoryCut,
+        on_delete=models.PROTECT,
+        related_name="revenue",
+        verbose_name="corte",
+    )
+    cash_amount = models.DecimalField(
+        "ingreso en efectivo", max_digits=14, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    card_amount = models.DecimalField(
+        "ingreso con tarjeta", max_digits=14, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    other_amount = models.DecimalField(
+        "otros ingresos", max_digits=14, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    notes = models.TextField("notas", blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_revenue_closures",
+    )
+
+    class Meta:
+        verbose_name = "ingreso de corte de cafeteria"
+        verbose_name_plural = "ingresos de cortes de cafeteria"
+
+    @property
+    def total_amount(self):
+        return self.cash_amount + self.card_amount + self.other_amount
+
+    def save(self, *args, **kwargs):
+        if self.cut_id and CafeInventoryCut.objects.filter(
+            pk=self.cut_id, status=CafeInventoryCut.STATUS_CLOSED
+        ).exists():
+            raise ValidationError("No se pueden editar los ingresos de un corte cerrado.")
+        super().save(*args, **kwargs)
+
+
+class CafeWasteRecord(TimeStampedModel):
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="waste_records",
+        verbose_name="producto terminado",
+    )
+    location = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="waste_records",
+        verbose_name="ubicacion",
+    )
+    cut = models.ForeignKey(
+        CafeInventoryCut,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="waste_records",
+        verbose_name="corte",
+    )
+    quantity = models.DecimalField(
+        "cantidad",
+        max_digits=16,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("0.001"))],
+    )
+    reason = models.CharField("causa", max_length=120)
+    notes = models.TextField("notas", blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_waste_records",
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "merma de cafeteria"
+        verbose_name_plural = "mermas de cafeteria"
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Una merma registrada no se puede editar.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Una merma registrada no se puede eliminar.")
+
+
+class CafeStockAdjustment(TimeStampedModel):
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="stock_adjustments",
+        verbose_name="producto terminado",
+    )
+    location = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="stock_adjustments",
+        verbose_name="ubicacion",
+    )
+    cut = models.ForeignKey(
+        CafeInventoryCut,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_adjustments",
+        verbose_name="corte relacionado",
+    )
+    quantity_delta = models.DecimalField(
+        "variacion de existencia",
+        max_digits=16,
+        decimal_places=3,
+        validators=[MinValueValidator(Decimal("-9999999999999.999"))],
+    )
+    reason = models.CharField("motivo", max_length=200)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_stock_adjustments",
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "ajuste auditado de cafeteria"
+        verbose_name_plural = "ajustes auditados de cafeteria"
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(quantity_delta=0),
+                name="cafe_adjustment_delta_nonzero",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Un ajuste auditado no se puede editar.")
+        if self.cut_id and not CafeInventoryCut.objects.filter(
+            pk=self.cut_id, status=CafeInventoryCut.STATUS_CLOSED
+        ).exists():
+            raise ValidationError("El corte relacionado debe estar cerrado.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Un ajuste auditado no se puede eliminar.")
+
+
+class CafeInventoryMovement(TimeStampedModel):
+    TYPE_OPENING = "opening"
+    TYPE_PURCHASE = "purchase"
+    TYPE_TRANSFER_IN = "transfer_in"
+    TYPE_TRANSFER_OUT = "transfer_out"
+    TYPE_WASTE = "waste"
+    TYPE_ADJUSTMENT = "adjustment"
+    TYPE_COUNT_ADJUSTMENT = "count_adjustment"
+    TYPE_CHOICES = [
+        (TYPE_OPENING, "Existencia inicial"),
+        (TYPE_PURCHASE, "Compra"),
+        (TYPE_TRANSFER_IN, "Traspaso recibido"),
+        (TYPE_TRANSFER_OUT, "Traspaso enviado"),
+        (TYPE_WASTE, "Merma"),
+        (TYPE_ADJUSTMENT, "Ajuste auditado"),
+        (TYPE_COUNT_ADJUSTMENT, "Ajuste por conteo"),
+    ]
+
+    product = models.ForeignKey(
+        CafeProduct,
+        on_delete=models.PROTECT,
+        related_name="inventory_movements",
+        verbose_name="producto terminado",
+    )
+    location = models.ForeignKey(
+        CafeLocation,
+        on_delete=models.PROTECT,
+        related_name="inventory_movements",
+        verbose_name="ubicacion",
+    )
+    movement_type = models.CharField("tipo", max_length=20, choices=TYPE_CHOICES)
+    quantity_delta = models.DecimalField("variacion", max_digits=16, decimal_places=3)
+    unit_cost = models.DecimalField(
+        "costo unitario aplicado",
+        max_digits=16,
+        decimal_places=6,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    effective_date = models.DateField("fecha efectiva", default=date.today)
+    purchase_line = models.ForeignKey(
+        CafePurchaseLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_movements",
+    )
+    transfer_line = models.ForeignKey(
+        CafeTransferLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_movements",
+    )
+    waste_record = models.ForeignKey(
+        CafeWasteRecord,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_movements",
+    )
+    stock_adjustment = models.ForeignKey(
+        CafeStockAdjustment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_movements",
+    )
+    cut_line = models.ForeignKey(
+        CafeInventoryCutLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="inventory_movements",
+    )
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_inventory_movements",
+    )
+    notes = models.TextField("notas", blank=True)
+
+    class Meta:
+        ordering = ["effective_date", "id"]
+        verbose_name = "movimiento de inventario de cafeteria"
+        verbose_name_plural = "movimientos de inventario de cafeteria"
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(quantity_delta=0),
+                name="cafe_inventory_movement_nonzero",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_movement_type_display()} {self.quantity_delta} {self.product}"
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Un movimiento de inventario no se puede editar.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Un movimiento de inventario no se puede eliminar.")
 
 
 class Expense(TimeStampedModel):

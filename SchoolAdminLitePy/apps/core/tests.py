@@ -71,19 +71,9 @@ class CafeInventoryTests(TestCase):
             minimum_stock=7,
         )
 
-    def test_purchases_and_sales_update_unit_stock_and_report_totals(self):
-        purchase_response = self.client.post(
-            reverse("core:cafe_movement_create"),
-            {
-                "product": self.product.pk,
-                "movement_type": CafeMovement.TYPE_PURCHASE,
-                "quantity": 10,
-                "date": date.today().isoformat(),
-                "supplier": self.supplier.pk,
-                "reference": "FAC-001",
-            },
-        )
-        self.assertRedirects(purchase_response, reverse("core:cafe_movement_list"))
+    def test_legacy_movement_entry_redirects_to_new_inventory_workflows(self):
+        purchase_response = self.client.get(reverse("core:cafe_movement_create"))
+        self.assertRedirects(purchase_response, reverse("core:cafe_purchase_create"))
 
         sale_response = self.client.post(
             reverse("core:cafe_movement_create"),
@@ -94,17 +84,11 @@ class CafeInventoryTests(TestCase):
                 "date": date.today().isoformat(),
             },
         )
-        self.assertRedirects(sale_response, reverse("core:cafe_movement_list"))
+        self.assertRedirects(sale_response, reverse("core:cafe_cut_list"))
 
         self.product.refresh_from_db()
-        self.assertEqual(self.product.stock_quantity, 6)
-        report = self.client.get(reverse("core:cafe_report"))
-        self.assertEqual(report.status_code, 200)
-        self.assertEqual(report.context["purchases_total"], Decimal("35.00"))
-        self.assertEqual(report.context["sales_total"], Decimal("20.00"))
-        self.assertEqual(report.context["stock_value"], Decimal("21.00"))
-        self.assertEqual(list(report.context["low_stock_products"]), [self.product])
-        self.assertEqual(report.context["recent_movements"].count(), 2)
+        self.assertEqual(self.product.stock_quantity, 0)
+        self.assertFalse(CafeMovement.objects.exists())
 
     def test_inventory_dashboard_shows_navigation_metrics_and_empty_states(self):
         self.product.stock_quantity = 8
@@ -116,8 +100,8 @@ class CafeInventoryTests(TestCase):
         self.assertContains(response, "Control de inventario")
         self.assertContains(response, "Productos activos")
         self.assertContains(response, "Todo en orden")
-        self.assertContains(response, "Aun no hay movimientos en este periodo")
-        self.assertContains(response, "Compras del periodo")
+        self.assertContains(response, "Aun no hay actividad de inventario en este periodo")
+        self.assertContains(response, "Costo de consumo")
 
     def test_inventory_dashboard_handles_invalid_date_filter(self):
         response = self.client.get(reverse("core:cafe_report"), {"date_from": "invalid"})
@@ -126,15 +110,10 @@ class CafeInventoryTests(TestCase):
         self.assertFalse(response.context["filters_valid"])
         self.assertEqual(response.context["movements_count"], 0)
 
-    def test_movement_form_has_operation_choices_and_live_total_preview(self):
+    def test_legacy_movement_form_redirects_to_inventory_purchase_workflow(self):
         response = self.client.get(reverse("core:cafe_movement_create"))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Recibir productos y aumentar existencias")
-        self.assertContains(response, "Registrar productos vendidos")
-        self.assertContains(response, 'id="cafe-total-value"')
-        self.assertContains(response, "cafe-product-prices")
-        self.assertContains(response, "Aumenta existencias")
+        self.assertRedirects(response, reverse("core:cafe_purchase_create"))
 
     def test_printable_sales_sheet_lists_active_products_and_print_controls(self):
         inactive_product = CafeProduct.objects.create(
@@ -151,9 +130,10 @@ class CafeInventoryTests(TestCase):
         self.assertContains(response, "Imprimir hoja")
         self.assertContains(response, self.product.name)
         self.assertNotContains(response, inactive_product.name)
-        self.assertContains(response, reverse("core:cafe_movement_create"))
+        self.assertContains(response, reverse("core:cafe_cut_list"))
+        self.assertContains(response, "no descuentan existencias automáticamente")
 
-    def test_sale_cannot_exceed_stock_and_returns_form_error(self):
+    def test_legacy_sale_submission_does_not_change_stock(self):
         CafeMovement.objects.create(
             product=self.product,
             movement_type=CafeMovement.TYPE_PURCHASE,
@@ -173,8 +153,7 @@ class CafeInventoryTests(TestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("quantity", response.context["form"].errors)
+        self.assertRedirects(response, reverse("core:cafe_cut_list"))
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock_quantity, 5)
         self.assertEqual(CafeMovement.objects.count(), 1)

@@ -15,9 +15,29 @@
     <svg aria-hidden="true"><use href="#icon-admin"></use></svg>
     <span>Proveedores</span>
   </a>
+  <a class="{% if 'cafe_purchase' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_purchase_list' %}">
+    <svg aria-hidden="true"><use href="#icon-import"></use></svg>
+    <span>Compras</span>
+  </a>
+  <a class="{% if 'cafe_transfer' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_transfer_list' %}">
+    <svg aria-hidden="true"><use href="#icon-resources"></use></svg>
+    <span>Traspasos</span>
+  </a>
+  <a class="{% if 'cafe_cut' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_cut_list' %}">
+    <svg aria-hidden="true"><use href="#icon-grades"></use></svg>
+    <span>Cortes</span>
+  </a>
+  <a class="{% if 'cafe_location' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_location_list' %}">
+    <svg aria-hidden="true"><use href="#icon-admin"></use></svg>
+    <span>Ubicaciones</span>
+  </a>
+  <a class="{% if 'cafe_adjustments' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_adjustments' %}">
+    <svg aria-hidden="true"><use href="#icon-rules"></use></svg>
+    <span>Ajustes</span>
+  </a>
   <a class="{% if 'cafe_movement' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_movement_list' %}">
     <svg aria-hidden="true"><use href="#icon-import"></use></svg>
-    <span>Movimientos</span>
+    <span>Historial anterior</span>
   </a>
   <a class="{% if request.resolver_match.url_name == 'cafe_sales_sheet' %}active{% endif %}" href="{% url 'core:cafe_sales_sheet' %}">
     <svg aria-hidden="true"><use href="#icon-resources"></use></svg>

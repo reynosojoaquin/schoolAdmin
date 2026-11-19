@@ -8,10 +8,11 @@
     <div>
       <p class="eyebrow">Administrativo / Cafeteria / Ventas</p>
       <h1>Hoja diaria de ventas</h1>
-      <p>Imprime el catalogo para anotar las unidades vendidas y luego registrarlas en el inventario.</p>
+      <p>Imprime el catalogo para anotar las ventas; registra el total como ingreso del corte y cuenta la existencia física al cierre.</p>
     </div>
     <div class="header-actions">
       <a class="btn cafe-button-secondary" href="{% url 'core:cafe_report' %}">Volver al resumen</a>
+      <a class="btn cafe-button-secondary" href="{% url 'core:cafe_cut_list' %}">Ir a cortes</a>
       <button class="btn" type="button" onclick="window.print()">Imprimir hoja</button>
     </div>
   </section>
@@ -30,8 +31,8 @@
       </header>
 
       <p class="cafe-sales-instruction">
-        Anota las unidades vendidas de cada producto. Al terminar, registra una venta por producto en
-        <a href="{% url 'core:cafe_movement_create' %}">Movimientos</a> para actualizar las existencias.
+        Anota las unidades vendidas y el total recibido. Al cierre captura la existencia física y registra los ingresos en
+        <a href="{% url 'core:cafe_cut_list' %}">Cortes</a>. Las ventas anotadas no descuentan existencias automáticamente.
       </p>
 
       <div class="cafe-sales-table-wrap">

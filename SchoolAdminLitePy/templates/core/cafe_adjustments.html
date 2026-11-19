@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}Ajustes auditados - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div><p class="eyebrow">Administrativo / Cafeteria</p><h1>Ajustes auditados</h1><p>Corrige diferencias posteriores a un corte con un motivo registrado y un movimiento inmutable.</p></div>
+    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_report' %}">Volver al resumen</a>
+  </section>
+  {% include "core/partials/cafe_navigation.html" %}
+  <section class="cafe-panel">
+    <div class="cafe-panel-heading"><div><h2>Registrar ajuste</h2><p>No se permiten ajustes que dejen una existencia negativa.</p></div></div>
+    <form method="post" class="cafe-entry-grid">
+      {% csrf_token %}
+      {% if form.non_field_errors %}<p class="cafe-form-error cafe-field-wide">{{ form.non_field_errors }}</p>{% endif %}
+      {% for field in form %}
+        <div class="cafe-field {% if field.name == 'reason' %}cafe-field-wide{% endif %}">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+          {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+          {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+        </div>
+      {% endfor %}
+      <div class="cafe-submit-row cafe-field-wide"><button type="submit">Guardar ajuste auditado</button></div>
+    </form>
+  </section>
+  <section class="cafe-panel">
+    <div class="cafe-panel-heading"><div><h2>Historial de ajustes</h2><p>Los registros no se editan ni eliminan.</p></div></div>
+    <div class="cafe-table-scroll">
+      <table class="cafe-table">
+        <thead><tr><th>Fecha</th><th>Producto</th><th>Ubicación</th><th>Variación</th><th>Motivo</th><th>Responsable</th></tr></thead>
+        <tbody>
+          {% for adjustment in adjustments %}
+            <tr>
+              <td>{{ adjustment.created_at|date:"d/m/Y H:i" }}</td><td>{{ adjustment.product }}</td><td>{{ adjustment.location }}</td>
+              <td>{{ adjustment.quantity_delta|floatformat:0 }}</td><td>{{ adjustment.reason }}</td><td>{{ adjustment.recorded_by|default:"—" }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">Todavía no hay ajustes registrados.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+{% endblock %}

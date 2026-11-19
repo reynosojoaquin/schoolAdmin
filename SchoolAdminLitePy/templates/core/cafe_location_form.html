@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}Editar ubicación - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div><p class="eyebrow">Administrativo / Cafeteria / Ubicaciones</p><h1>Editar ubicación</h1><p>Actualiza el nombre, estado o notas de esta zona.</p></div>
+    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_location_list' %}">Volver a ubicaciones</a>
+  </section>
+  {% include "core/partials/cafe_navigation.html" %}
+  <form method="post" class="cafe-panel cafe-entry-grid">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<p class="cafe-form-error cafe-field-wide">{{ form.non_field_errors }}</p>{% endif %}
+    {% for field in form %}
+      <div class="cafe-field {% if field.name == 'notes' %}cafe-field-wide{% endif %}">
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+        {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+      </div>
+    {% endfor %}
+    <div class="cafe-submit-row cafe-field-wide"><button type="submit">Guardar cambios</button></div>
+  </form>
+</main>
+{% endblock %}

@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}Corte de inventario - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div>
+      <p class="eyebrow">Administrativo / Cafeteria / Cortes</p>
+      <h1>{{ cut.location }} · {{ cut.get_period_type_display }}</h1>
+      <p>{{ cut.label|default:"Conteo de inventario" }} · Apertura {{ cut.opened_at|date:"d/m/Y H:i" }} · {{ cut.get_status_display }}</p>
+    </div>
+    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_cut_list' %}">Volver a cortes</a>
+  </section>
+  {% include "core/partials/cafe_navigation.html" %}
+
+  {% if cut.status == "open" %}
+    <section class="cafe-panel cafe-blind-count-note">
+      <strong>Conteo ciego activo</strong>
+      <p>Ingresa lo que físicamente encuentras. La existencia esperada no se muestra en esta pantalla.</p>
+    </section>
+    <form method="post" class="cafe-panel">
+      {% csrf_token %}<input type="hidden" name="action" value="save_counts">
+      <div class="cafe-panel-heading"><div><h2>Conteo físico</h2><p>Captura unidades completas para cada producto.</p></div></div>
+      {% for error in count_form.non_field_errors %}<p class="cafe-form-error">{{ error }}</p>{% endfor %}
+      <div class="cafe-count-grid">
+        {% for line, field in count_entries %}
+          <div class="cafe-count-card">
+            <label for="{{ field.id_for_label }}">{{ line.product.name }}</label>
+            <small>{{ line.product.category.name }} · {{ line.product.unit }}</small>
+            {{ field }}
+            {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+      <div class="cafe-submit-row"><button type="submit">Guardar conteo físico</button></div>
+    </form>
+
+    <div class="cafe-workflow-columns">
+      <form method="post" class="cafe-panel">
+        {% csrf_token %}<input type="hidden" name="action" value="save_revenue">
+        <div class="cafe-panel-heading"><div><h2>Ingresos reportados</h2><p>Captura los totales al final del periodo.</p></div></div>
+        {% for field in revenue_form %}
+          <div class="cafe-field">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+            {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+          </div>
+        {% endfor %}
+        <div class="cafe-submit-row"><button type="submit">Guardar ingresos</button></div>
+      </form>
+      <form method="post" class="cafe-panel">
+        {% csrf_token %}<input type="hidden" name="action" value="record_waste">
+        <div class="cafe-panel-heading"><div><h2>Registrar merma</h2><p>Documenta pérdidas conocidas durante este corte.</p></div></div>
+        {% for field in waste_form %}
+          <div class="cafe-field">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+            {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+          </div>
+        {% endfor %}
+        <div class="cafe-submit-row"><button type="submit">Registrar merma</button></div>
+      </form>
+    </div>
+    <section class="cafe-panel cafe-close-cut-panel">
+      <div><h2>Cerrar el corte</h2><p>Verifica que estén guardados todos los conteos y los ingresos. El cierre aplica el ajuste y no se puede deshacer.</p></div>
+      <form method="post" onsubmit="return confirm('¿Cerrar el corte? Esta acción es permanente.');">
+        {% csrf_token %}<input type="hidden" name="action" value="close_cut">
+        <button type="submit">Cerrar corte y calcular resultados</button>
+      </form>
+    </section>
+  {% else %}
+    <section class="cafe-metrics" aria-label="Resultados del corte">
+      <article class="cafe-metric"><div><p>Ingresos reportados</p><strong>RD$ {{ revenue.total_amount|floatformat:2 }}</strong><small>Efectivo, tarjeta y otros</small></div></article>
+      <article class="cafe-metric"><div><p>Costo de consumo</p><strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong><small>Consumo valorizado al costo promedio</small></div></article>
+      <article class="cafe-metric"><div><p>Utilidad bruta</p><strong>RD$ {{ gross_profit|floatformat:2 }}</strong><small>Ingresos menos costo</small></div></article>
+    </section>
+    <section class="cafe-panel">
+      <div class="cafe-panel-heading"><div><h2>Resultado del conteo</h2><p>El corte cerró {{ cut.closed_at|date:"d/m/Y H:i" }}.</p></div></div>
+      <div class="cafe-table-scroll">
+        <table class="cafe-table">
+          <thead><tr><th>Producto</th><th>Conteo final</th><th>Consumo</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Costo del periodo</th></tr></thead>
+          <tbody>
+            {% for line in lines %}
+              <tr>
+                <td><strong>{{ line.product.name }}</strong></td>
+                <td>{{ line.physical_quantity|floatformat:0 }}</td>
+                <td>{{ line.total_consumption|floatformat:0 }}</td>
+                <td>{{ line.documented_waste_quantity|floatformat:0 }}</td>
+                <td>{{ line.unexplained_shortage|floatformat:0 }}</td>
+                <td>RD$ {{ line.period_cost|floatformat:2 }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

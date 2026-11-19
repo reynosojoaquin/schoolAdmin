@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %}Nuevo traspaso - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div><p class="eyebrow">Administrativo / Cafeteria / Traspasos</p><h1>Nuevo traspaso</h1><p>Selecciona las zonas y las cantidades enteras que se moverán.</p></div>
+    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_transfer_list' %}">Volver al historial</a>
+  </section>
+  {% include "core/partials/cafe_navigation.html" %}
+  <form method="post" class="cafe-workflow-form">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="cafe-form-error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+    <section class="cafe-panel">
+      <div class="cafe-panel-heading"><div><h2>Origen y destino</h2><p>El origen debe tener existencia suficiente para todas las líneas.</p></div></div>
+      <div class="cafe-entry-grid">
+        {% for field in form %}
+          <div class="cafe-field {% if field.name == 'notes' %}cafe-field-wide{% endif %}">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+            {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+    <section class="cafe-panel">
+      <div class="cafe-panel-heading"><div><h2>Productos trasladados</h2><p>Usa una línea por producto terminado.</p></div><button class="cafe-button-secondary" type="button" data-add-formset="lines">Añadir producto</button></div>
+      {{ line_formset.management_form }}
+      {% if line_formset.non_form_errors %}<div class="cafe-form-error">{{ line_formset.non_form_errors }}</div>{% endif %}
+      <div class="cafe-dynamic-rows" data-formset="lines">
+        {% for line_form in line_formset %}
+          <div class="cafe-dynamic-row">
+            {% for field in line_form %}
+              <div class="cafe-field"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}</div>
+            {% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+    <div class="cafe-submit-row"><button type="submit">Aplicar traspaso</button><a class="btn-secondary" href="{% url 'core:cafe_transfer_list' %}">Cancelar</a></div>
+  </form>
+</main>
+<script>
+  (() => {
+    const root = document.querySelector('[data-formset="lines"]');
+    const total = document.querySelector("#id_lines-TOTAL_FORMS");
+    const addButton = document.querySelector('[data-add-formset="lines"]');
+    if (!root || !total || !addButton) return;
+    addButton.addEventListener("click", () => {
+      const index = Number.parseInt(total.value, 10);
+      const clone = root.querySelector(".cafe-dynamic-row").cloneNode(true);
+      clone.querySelectorAll("input, select, textarea").forEach((field) => {
+        field.name = field.name.replace(/lines-\d+-/, `lines-${index}-`);
+        field.id = field.id.replace(/lines-\d+-/, `lines-${index}-`);
+        field.value = "";
+      });
+      clone.querySelectorAll("label[for]").forEach((label) => {
+        label.htmlFor = label.htmlFor.replace(/lines-\d+-/, `lines-${index}-`);
+      });
+      clone.querySelectorAll(".cafe-field-error, .errorlist").forEach((error) => error.remove());
+      root.appendChild(clone);
+      total.value = String(index + 1);
+      clone.querySelector("select, input")?.focus();
+    });
+  })();
+</script>
+{% endblock %}

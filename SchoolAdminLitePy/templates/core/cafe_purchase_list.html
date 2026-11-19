@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Compras - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div><p class="eyebrow">Administrativo / Cafeteria</p><h1>Compras y entradas</h1><p>Las compras recibidas actualizan las existencias y el costo promedio ponderado.</p></div>
+    <div class="header-actions">
+      <a class="btn cafe-button-secondary" href="{% url 'core:cafe_report' %}">Resumen</a>
+      <a class="btn" href="{% url 'core:cafe_purchase_create' %}">Registrar compra</a>
+    </div>
+  </section>
+  {% include "core/partials/cafe_navigation.html" %}
+  <section class="cafe-panel">
+    <div class="cafe-panel-heading"><div><h2>Historial de compras</h2><p>Las compras aplicadas no se pueden editar ni eliminar.</p></div></div>
+    <div class="cafe-table-scroll">
+      <table class="cafe-table">
+        <thead><tr><th>Fecha</th><th>Factura</th><th>Proveedor</th><th>Ubicación</th><th>Productos</th><th>Total</th><th>Estado</th></tr></thead>
+        <tbody>
+          {% for purchase in purchases %}
+            <tr>
+              <td>{{ purchase.date|date:"d/m/Y" }}</td>
+              <td>{{ purchase.invoice_number|default:"—" }}</td>
+              <td>{{ purchase.supplier }}</td>
+              <td>{{ purchase.location }}</td>
+              <td>{% for line in purchase.lines.all %}{{ line.product.name }} ({{ line.received_quantity|floatformat:0 }}){% if not forloop.last %}, {% endif %}{% endfor %}</td>
+              <td>RD$ {{ purchase.total_amount|floatformat:2 }}</td>
+              <td>{{ purchase.get_status_display }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="7">Todavía no hay compras registradas.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+{% endblock %}

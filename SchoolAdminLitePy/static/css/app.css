@@ -3802,6 +3802,120 @@ tr:last-child td {
   .cafe-metric small {
     font-size: 11px;
   }
+}
+
+.cafe-workflow-form {
+  display: grid;
+  gap: 16px;
+}
+
+.cafe-dynamic-rows {
+  display: grid;
+  gap: 12px;
+}
+
+.cafe-dynamic-row {
+  align-items: start;
+  border: 1px solid var(--cafe-line);
+  border-radius: 10px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 14px;
+}
+
+.cafe-dynamic-row .cafe-field {
+  min-width: 0;
+}
+
+.cafe-count-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.cafe-count-card {
+  background: #f8fafc;
+  border: 1px solid var(--cafe-line);
+  border-radius: 10px;
+  display: grid;
+  gap: 7px;
+  padding: 13px;
+}
+
+.cafe-count-card label {
+  color: var(--cafe-ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.cafe-count-card > small,
+.cafe-blind-count-note p,
+.cafe-close-cut-panel p {
+  color: var(--cafe-muted);
+  margin: 0;
+}
+
+.cafe-blind-count-note {
+  background: #eff8f4;
+  border-color: #cde8dc;
+  color: var(--cafe-accent-dark);
+  padding: 17px 20px;
+}
+
+.cafe-blind-count-note p {
+  margin-top: 5px;
+}
+
+.cafe-workflow-columns {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cafe-workflow-columns .cafe-panel {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.cafe-close-cut-panel {
+  align-items: center;
+  display: flex;
+  gap: 20px;
+  justify-content: space-between;
+}
+
+.cafe-close-cut-panel h2 {
+  color: var(--cafe-ink);
+  font-size: 17px;
+  margin: 0 0 6px;
+}
+
+.cafe-close-cut-panel p {
+  line-height: 1.5;
+  max-width: 680px;
+}
+
+@media (max-width: 850px) {
+  .cafe-dynamic-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cafe-workflow-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .cafe-dynamic-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cafe-close-cut-panel {
+    align-items: stretch;
+    flex-direction: column;
+  }
 
   .cafe-panel-heading {
     align-items: flex-start;

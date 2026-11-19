@@ -8,16 +8,16 @@
     <div>
       <p class="eyebrow">Administrativo / Cafeteria</p>
       <h1>Control de inventario</h1>
-      <p>Consulta existencias, detecta productos por reponer y revisa la actividad del periodo.</p>
+      <p>Controla entradas, conteos físicos, consumo, costos e ingresos por periodo.</p>
     </div>
     <div class="header-actions">
       <a class="btn cafe-button-secondary" href="{% url 'core:cafe_product_create' %}">
         <svg aria-hidden="true"><use href="#icon-courses"></use></svg>
         <span>Agregar producto</span>
       </a>
-      <a class="btn" href="{% url 'core:cafe_movement_create' %}">
+      <a class="btn" href="{% url 'core:cafe_cut_list' %}">
         <svg aria-hidden="true"><use href="#icon-import"></use></svg>
-        <span>Registrar movimiento</span>
+        <span>Abrir corte</span>
       </a>
     </div>
   </section>
@@ -39,11 +39,48 @@
     </article>
     <article class="cafe-metric">
       <span class="cafe-metric-icon cafe-icon-green"><svg aria-hidden="true"><use href="#icon-import"></use></svg></span>
-      <div><p>Ventas del periodo</p><strong>{{ sales_total|floatformat:2 }}</strong><small>{{ movements_count }} movimientos registrados</small></div>
+      <div><p>Ingresos reportados</p><strong>{{ sales_total|floatformat:2 }}</strong><small>{{ movements_count }} movimientos de inventario</small></div>
     </article>
     <article class="cafe-metric">
       <span class="cafe-metric-icon cafe-icon-teal"><svg aria-hidden="true"><use href="#icon-import"></use></svg></span>
-      <div><p>Compras del periodo</p><strong>{{ purchases_total|floatformat:2 }}</strong><small>Valor recibido</small></div>
+      <div><p>Costo de consumo</p><strong>{{ period_cost|floatformat:2 }}</strong><small>Según cortes cerrados</small></div>
+    </article>
+    <article class="cafe-metric">
+      <span class="cafe-metric-icon cafe-icon-green"><svg aria-hidden="true"><use href="#icon-grades"></use></svg></span>
+      <div><p>Utilidad bruta</p><strong>{{ gross_profit|floatformat:2 }}</strong><small>Ingresos menos costo de consumo</small></div>
+    </article>
+  </section>
+
+  <section class="cafe-workflow-columns" aria-label="Alertas de consumo">
+    <article class="cafe-panel">
+      <div class="cafe-panel-heading"><div><h2>Productos con mayor costo</h2><p>Según los cortes cerrados del periodo seleccionado.</p></div></div>
+      <div class="cafe-table-scroll">
+        <table class="cafe-table">
+          <thead><tr><th>Producto</th><th>Ubicación</th><th>Costo</th></tr></thead>
+          <tbody>
+            {% for line in top_cost_lines %}
+              <tr><td>{{ line.product.name }}</td><td>{{ line.cut.location.name }}</td><td>RD$ {{ line.period_cost|floatformat:2 }}</td></tr>
+            {% empty %}
+              <tr><td colspan="3">Aún no hay cortes cerrados para analizar.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+    <article class="cafe-panel">
+      <div class="cafe-panel-heading"><div><h2>Mayores faltantes no justificados</h2><p>Productos con la mayor diferencia entre consumo y merma documentada.</p></div></div>
+      <div class="cafe-table-scroll">
+        <table class="cafe-table">
+          <thead><tr><th>Producto</th><th>Ubicación</th><th>Unidades</th></tr></thead>
+          <tbody>
+            {% for line in top_shortage_lines %}
+              <tr><td>{{ line.product.name }}</td><td>{{ line.cut.location.name }}</td><td>{{ line.unexplained_shortage|floatformat:0 }}</td></tr>
+            {% empty %}
+              <tr><td colspan="3">No hay faltantes no justificados en el periodo.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     </article>
   </section>
 
@@ -51,7 +88,7 @@
     <div class="cafe-panel-heading">
       <div>
         <h2 id="cafe-period-title">Actividad del inventario</h2>
-        <p>Filtra compras y ventas para consultar un periodo especifico.</p>
+        <p>Filtra compras y cortes cerrados para consultar un periodo especifico.</p>
       </div>
       <span class="cafe-date-range">{{ period_label }}</span>
     </div>
@@ -113,28 +150,27 @@
       <div>
         <span class="cafe-section-kicker">Actividad reciente</span>
         <h2 id="cafe-movements-title">Ultimos movimientos</h2>
-        <p>Compras, ventas y ajustes de existencias del periodo seleccionado.</p>
+        <p>Entradas, traspasos, mermas y ajustes del periodo seleccionado.</p>
       </div>
-      <a class="cafe-text-link" href="{% url 'core:cafe_movement_list' %}">Ver historial <span aria-hidden="true">&rarr;</span></a>
+      <a class="cafe-text-link" href="{% url 'core:cafe_purchase_list' %}">Ver compras <span aria-hidden="true">&rarr;</span></a>
     </div>
     {% if recent_movements %}
       <div class="cafe-table-scroll">
         <table class="cafe-table">
-          <thead><tr><th>Fecha</th><th>Producto</th><th>Operacion</th><th>Cantidad</th><th>Valor unitario</th><th>Total</th><th>Proveedor</th></tr></thead>
+          <thead><tr><th>Fecha</th><th>Producto</th><th>Ubicación</th><th>Operacion</th><th>Variación</th><th>Costo unitario</th></tr></thead>
           <tbody>
             {% for movement in recent_movements %}
               <tr>
-                <td class="cafe-date-cell">{{ movement.date|date:"d M Y" }}</td>
+                <td class="cafe-date-cell">{{ movement.effective_date|date:"d M Y" }}</td>
                 <td><strong>{{ movement.product }}</strong></td>
+                <td>{{ movement.location }}</td>
                 <td>
-                  <span class="cafe-status {% if movement.movement_type == 'purchase' or movement.movement_type == 'adjustment_in' %}cafe-status-success{% else %}cafe-status-neutral{% endif %}">
+                  <span class="cafe-status {% if movement.quantity_delta > 0 %}cafe-status-success{% else %}cafe-status-neutral{% endif %}">
                     <span></span>{{ movement.get_movement_type_display }}
                   </span>
                 </td>
-                <td>{{ movement.quantity }} {{ movement.product.unit }}</td>
-                <td>{{ movement.unit_value|floatformat:2 }}</td>
-                <td><strong>{{ movement.total_value|floatformat:2 }}</strong></td>
-                <td>{{ movement.supplier|default:"-" }}</td>
+                <td>{{ movement.quantity_delta|floatformat:0 }} {{ movement.product.unit }}</td>
+                <td>RD$ {{ movement.unit_cost|floatformat:2 }}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -143,8 +179,8 @@
     {% else %}
       <div class="cafe-empty-state">
         <span class="cafe-empty-icon" aria-hidden="true">&plus;</span>
-        <div><strong>Aun no hay movimientos en este periodo</strong><p>Registra una compra para aumentar existencias o una venta para descontarlas.</p></div>
-        <a class="btn" href="{% url 'core:cafe_movement_create' %}">Registrar movimiento</a>
+        <div><strong>Aun no hay actividad de inventario en este periodo</strong><p>Registra una compra o abre un corte para empezar el seguimiento de consumo.</p></div>
+        <a class="btn" href="{% url 'core:cafe_purchase_create' %}">Registrar compra</a>
       </div>
     {% endif %}
   </section>

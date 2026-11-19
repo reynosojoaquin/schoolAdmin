@@ -14,7 +14,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Avg, Count, DecimalField, ExpressionWrapper, F, Sum
+from django.db.models import Avg, Case, Count, DecimalField, ExpressionWrapper, F, Sum, When
 from django.db.models.deletion import ProtectedError
 from django.db.models import Q
 from django.http import HttpResponse, JsonResponse
@@ -69,6 +69,29 @@ from .forms import (
     UserAccessForm,
     UserCreateForm,
 )
+from .cafeteria.forms import (
+    CafeInventoryCutForm,
+    CafeLocationForm,
+    CafePhysicalCountsForm,
+    CafePurchaseForm,
+    CafePurchaseLineFormSet,
+    CafeRevenueForm,
+    CafeStockAdjustmentForm,
+    CafeTransferForm,
+    CafeTransferLineFormSet,
+    CafeWasteForm,
+)
+from .cafeteria.services import (
+    close_inventory_cut,
+    open_inventory_cut,
+    post_purchase,
+    post_transfer,
+    record_cut_revenue,
+    record_physical_count,
+    register_stock_adjustment,
+    record_waste,
+)
+from .cafeteria.domain import calculate_gross_operating_profit
 from .importers import commit_student_import, read_student_rows_from_excel
 from .models import (
     AdministrativeEmployee,
@@ -76,9 +99,20 @@ from .models import (
     BankAccount,
     BankReconciliation,
     CafeCategory,
+    CafeInventoryCut,
+    CafeInventoryCutLine,
+    CafeInventoryMovement,
+    CafeLocation,
     CafeMovement,
     CafeProduct,
+    CafePurchase,
+    CafePurchaseLine,
+    CafeRevenueClosure,
+    CafeStockAdjustment,
+    CafeStockBalance,
     CafeSupplier,
+    CafeTransfer,
+    CafeTransferLine,
     Cheque,
     City,
     Competency,
@@ -3541,6 +3575,21 @@ class CafeProductCreateView(CafeAccessMixin, AdministrationCreateView):
     success_url = reverse_lazy("core:cafe_product_list")
     cancel_url_name = "core:cafe_product_list"
 
+    def form_valid(self, form):
+        with transaction.atomic():
+            response = super().form_valid(form)
+            location = CafeLocation.objects.filter(is_default=True).first()
+            if location:
+                CafeStockBalance.objects.get_or_create(
+                    product=form.instance,
+                    location=location,
+                    defaults={
+                        "quantity": form.instance.stock_quantity,
+                        "minimum_quantity": form.instance.minimum_stock,
+                    },
+                )
+        return response
+
 
 class CafeProductUpdateView(CafeAccessMixin, AdministrationUpdateView):
     model = CafeProduct
@@ -3549,11 +3598,28 @@ class CafeProductUpdateView(CafeAccessMixin, AdministrationUpdateView):
     success_url = reverse_lazy("core:cafe_product_list")
     cancel_url_name = "core:cafe_product_list"
 
+    def form_valid(self, form):
+        with transaction.atomic():
+            response = super().form_valid(form)
+            location = CafeLocation.objects.filter(is_default=True).first()
+            if location:
+                balance, created = CafeStockBalance.objects.get_or_create(
+                    product=form.instance,
+                    location=location,
+                    defaults={
+                        "quantity": form.instance.stock_quantity,
+                        "minimum_quantity": form.instance.minimum_stock,
+                    },
+                )
+                if not created and balance.minimum_quantity != form.instance.minimum_stock:
+                    balance.minimum_quantity = form.instance.minimum_stock
+                    balance.save(update_fields=["minimum_quantity", "updated_at"])
+        return response
+
 
 class CafeMovementListView(CafeAccessMixin, AdministrationListView):
     model = CafeMovement
-    title = "Compras, ventas y movimientos"
-    create_url_name = "core:cafe_movement_create"
+    title = "Historial anterior de movimientos"
     search_placeholder = "Buscar producto, proveedor o referencia"
     columns = [
         ("date", "Fecha"),
@@ -3598,36 +3664,361 @@ class CafeMovementCreateView(CafeAccessMixin, AdministrationCreateView):
     success_url = reverse_lazy("core:cafe_movement_list")
     cancel_url_name = "core:cafe_movement_list"
 
-    def get_initial(self):
-        initial = super().get_initial()
-        initial.setdefault("movement_type", CafeMovement.TYPE_PURCHASE)
-        return initial
+    def get(self, request, *args, **kwargs):
+        messages.info(
+            request,
+            "Los movimientos históricos ya no registran ventas ni entradas. "
+            "Usa compras para recibir productos y cortes para calcular el consumo.",
+        )
+        return redirect("core:cafe_purchase_create")
+
+    def post(self, request, *args, **kwargs):
+        destination = (
+            "core:cafe_cut_list"
+            if request.POST.get("movement_type") == CafeMovement.TYPE_SALE
+            else "core:cafe_purchase_create"
+        )
+        messages.info(
+            request,
+            "El movimiento no se guardó. Registra compras como entradas o captura "
+            "ventas y existencias dentro de un corte.",
+        )
+        return redirect(destination)
+
+
+class CafeLocationListView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_locations.html"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["movement_types"] = CafeMovement.TYPE_CHOICES
-        context["product_price_map"] = {
-            str(product.pk): {
-                "purchase": str(product.purchase_price),
-                "sale": str(product.sale_price),
-            }
-            for product in CafeProduct.objects.filter(active=True).only(
-                "pk", "purchase_price", "sale_price"
-            )
-        }
+        context["locations"] = CafeLocation.objects.prefetch_related(
+            "stock_balances__product"
+        )
+        context.setdefault("form", CafeLocationForm())
         return context
 
+    def post(self, request, *args, **kwargs):
+        form = CafeLocationForm(request.POST)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "La ubicación fue agregada.")
+            return redirect("core:cafe_locations")
+        return self.render_to_response(self.get_context_data(form=form))
+
+
+class CafeLocationUpdateView(CafeAccessMixin, UpdateView):
+    model = CafeLocation
+    form_class = CafeLocationForm
+    template_name = "core/cafe_location_form.html"
+    success_url = reverse_lazy("core:cafe_location_list")
+
     def form_valid(self, form):
-        form.instance.created_by = self.request.user
+        messages.success(self.request, "La ubicación fue actualizada.")
+        return super().form_valid(form)
+
+
+class CafeStockAdjustmentView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_adjustments.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["adjustments"] = CafeStockAdjustment.objects.select_related(
+            "product", "location", "recorded_by"
+        )[:100]
+        context.setdefault("form", CafeStockAdjustmentForm())
+        return context
+
+    def post(self, request, *args, **kwargs):
+        form = CafeStockAdjustmentForm(request.POST)
+        if not form.is_valid():
+            return self.render_to_response(self.get_context_data(form=form))
         try:
-            return super().form_valid(form)
+            register_stock_adjustment(
+                product_id=form.cleaned_data["product"].pk,
+                location_id=form.cleaned_data["location"].pk,
+                quantity_delta=form.cleaned_data["quantity_delta"],
+                reason=form.cleaned_data["reason"],
+                user=request.user,
+            )
         except ValidationError as error:
-            if hasattr(error, "error_dict"):
-                for field, errors in error.error_dict.items():
-                    form.add_error(field if field in form.fields else None, errors)
+            form.add_error(None, error)
+            return self.render_to_response(self.get_context_data(form=form))
+        messages.success(request, "El ajuste auditado quedó registrado.")
+        return redirect("core:cafe_adjustments")
+
+
+class CafePurchaseListView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_purchase_list.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["purchases"] = CafePurchase.objects.select_related(
+            "supplier", "location", "created_by"
+        ).prefetch_related("lines__product")[:100]
+        return context
+
+
+class CafePurchaseCreateView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_purchase_form.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.setdefault("form", CafePurchaseForm())
+        context.setdefault(
+            "line_formset",
+            CafePurchaseLineFormSet(prefix="lines"),
+        )
+        return context
+
+    def post(self, request, *args, **kwargs):
+        form = CafePurchaseForm(request.POST)
+        line_formset = CafePurchaseLineFormSet(request.POST, prefix="lines")
+        if not form.is_valid() or not line_formset.is_valid():
+            return self.render_to_response(
+                self.get_context_data(form=form, line_formset=line_formset)
+            )
+
+        try:
+            with transaction.atomic():
+                purchase = CafePurchase.objects.create(
+                    supplier=form.cleaned_data["supplier"],
+                    location=form.cleaned_data["location"],
+                    date=form.cleaned_data["date"],
+                    invoice_number=form.cleaned_data["invoice_number"].strip(),
+                    notes=form.cleaned_data["notes"].strip(),
+                    created_by=request.user,
+                )
+                for line_data in line_formset.cleaned_data:
+                    if not line_data:
+                        continue
+                    CafePurchaseLine.objects.create(
+                        purchase=purchase,
+                        product=line_data["product"],
+                        purchase_unit=line_data["purchase_unit"].strip(),
+                        package_quantity=line_data["package_quantity"],
+                        base_units_per_package=line_data["base_units_per_package"],
+                        package_cost=line_data["package_cost"],
+                    )
+                post_purchase(purchase.pk, user=request.user)
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.render_to_response(
+                self.get_context_data(form=form, line_formset=line_formset)
+            )
+
+        messages.success(request, "La compra se aplicó y actualizó las existencias.")
+        return redirect("core:cafe_purchase_list")
+
+
+class CafeTransferListView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_transfer_list.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["transfers"] = CafeTransfer.objects.select_related(
+            "source", "destination", "created_by"
+        ).prefetch_related("lines__product")[:100]
+        return context
+
+
+class CafeTransferCreateView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_transfer_form.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.setdefault("form", CafeTransferForm())
+        context.setdefault("line_formset", CafeTransferLineFormSet(prefix="lines"))
+        return context
+
+    def post(self, request, *args, **kwargs):
+        form = CafeTransferForm(request.POST)
+        line_formset = CafeTransferLineFormSet(request.POST, prefix="lines")
+        if not form.is_valid() or not line_formset.is_valid():
+            return self.render_to_response(
+                self.get_context_data(form=form, line_formset=line_formset)
+            )
+
+        try:
+            with transaction.atomic():
+                transfer = CafeTransfer.objects.create(
+                    source=form.cleaned_data["source"],
+                    destination=form.cleaned_data["destination"],
+                    date=form.cleaned_data["date"],
+                    notes=form.cleaned_data["notes"].strip(),
+                    created_by=request.user,
+                )
+                for line_data in line_formset.cleaned_data:
+                    if not line_data:
+                        continue
+                    CafeTransferLine.objects.create(
+                        transfer=transfer,
+                        product=line_data["product"],
+                        quantity=line_data["quantity"],
+                    )
+                post_transfer(transfer.pk, user=request.user)
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.render_to_response(
+                self.get_context_data(form=form, line_formset=line_formset)
+            )
+
+        messages.success(request, "El traspaso se aplicó correctamente.")
+        return redirect("core:cafe_transfer_list")
+
+
+class CafeInventoryCutListView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_cut_list.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["cuts"] = CafeInventoryCut.objects.select_related(
+            "location", "opened_by", "closed_by"
+        ).prefetch_related("lines")[:100]
+        context.setdefault("form", CafeInventoryCutForm())
+        return context
+
+    def post(self, request, *args, **kwargs):
+        form = CafeInventoryCutForm(request.POST)
+        if not form.is_valid():
+            return self.render_to_response(self.get_context_data(form=form))
+        try:
+            cut = open_inventory_cut(
+                location_id=form.cleaned_data["location"].pk,
+                period_type=form.cleaned_data["period_type"],
+                label=form.cleaned_data["label"].strip(),
+                notes=form.cleaned_data["notes"].strip(),
+                opened_by=request.user,
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.render_to_response(self.get_context_data(form=form))
+        messages.success(request, "El corte ciego está abierto para captura.")
+        return redirect("core:cafe_cut_detail", pk=cut.pk)
+
+
+class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
+    template_name = "core/cafe_cut_detail.html"
+
+    def get_cut(self):
+        return get_object_or_404(
+            CafeInventoryCut.objects.select_related("location").prefetch_related(
+                "lines__product"
+            ),
+            pk=self.kwargs["pk"],
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        cut = context.setdefault("cut", self.get_cut())
+        lines = list(cut.lines.select_related("product").all())
+        context["lines"] = lines
+        count_form = context.setdefault(
+            "count_form", CafePhysicalCountsForm(cut_lines=lines)
+        )
+        context["count_entries"] = [
+            (line, count_form[f"product_{line.product_id}"]) for line in lines
+        ]
+        revenue_form = context.setdefault("revenue_form", CafeRevenueForm())
+        try:
+            revenue = cut.revenue
+        except CafeRevenueClosure.DoesNotExist:
+            revenue = None
+        if revenue and not revenue_form.is_bound:
+            revenue_form.initial = {
+                "cash_amount": revenue.cash_amount,
+                "card_amount": revenue.card_amount,
+                "other_amount": revenue.other_amount,
+                "notes": revenue.notes,
+            }
+        context.setdefault("waste_form", CafeWasteForm())
+        if cut.status == CafeInventoryCut.STATUS_CLOSED:
+            context["revenue"] = revenue
+            context["cut_cost_total"] = sum(
+                (line.period_cost for line in lines), Decimal("0.00")
+            )
+            context["gross_profit"] = calculate_gross_operating_profit(
+                revenue.total_amount, context["cut_cost_total"]
+            )
+        return context
+
+    def post(self, request, *args, **kwargs):
+        cut = self.get_cut()
+        action = request.POST.get("action")
+        try:
+            if cut.status != CafeInventoryCut.STATUS_OPEN:
+                raise ValidationError("El corte está cerrado y no admite cambios.")
+            if action == "save_counts":
+                response = self._save_counts(request, cut)
+            elif action == "save_revenue":
+                response = self._save_revenue(request, cut)
+            elif action == "record_waste":
+                response = self._record_waste(request, cut)
+            elif action == "close_cut":
+                close_inventory_cut(cut_id=cut.pk, closed_by=request.user)
+                messages.success(request, "El corte se cerró y el consumo quedó calculado.")
+                response = None
             else:
-                form.add_error(None, error)
-            return self.form_invalid(form)
+                raise ValidationError("Selecciona una operación válida.")
+        except ValidationError as error:
+            messages.error(request, "; ".join(error.messages))
+            return self.render_to_response(self.get_context_data(cut=cut))
+
+        if response is not None:
+            return response
+        return redirect("core:cafe_cut_detail", pk=cut.pk)
+
+    def _save_counts(self, request, cut):
+        lines = list(cut.lines.select_related("product").order_by("product_id"))
+        count_form = CafePhysicalCountsForm(request.POST, cut_lines=lines)
+        if not count_form.is_valid():
+            context = self.get_context_data(cut=cut, count_form=count_form)
+            return self.render_to_response(context)
+        with transaction.atomic():
+            for line in lines:
+                record_physical_count(
+                    cut_id=cut.pk,
+                    product_id=line.product_id,
+                    quantity=Decimal(
+                        count_form.cleaned_data[f"product_{line.product_id}"]
+                    ),
+                )
+        messages.success(request, "Se guardó el conteo físico.")
+        return None
+
+    def _save_revenue(self, request, cut):
+        revenue_form = CafeRevenueForm(request.POST)
+        if not revenue_form.is_valid():
+            return self.render_to_response(
+                self.get_context_data(cut=cut, revenue_form=revenue_form)
+            )
+        record_cut_revenue(
+            cut_id=cut.pk,
+            cash_amount=revenue_form.cleaned_data["cash_amount"],
+            card_amount=revenue_form.cleaned_data["card_amount"],
+            other_amount=revenue_form.cleaned_data["other_amount"],
+            notes=revenue_form.cleaned_data["notes"].strip(),
+            recorded_by=request.user,
+        )
+        messages.success(request, "Se guardaron los ingresos reportados.")
+        return None
+
+    def _record_waste(self, request, cut):
+        waste_form = CafeWasteForm(request.POST)
+        if not waste_form.is_valid():
+            return self.render_to_response(
+                self.get_context_data(cut=cut, waste_form=waste_form)
+            )
+        record_waste(
+            product_id=waste_form.cleaned_data["product"].pk,
+            location_id=cut.location_id,
+            quantity=Decimal(waste_form.cleaned_data["quantity"]),
+            reason=waste_form.cleaned_data["reason"],
+            notes=waste_form.cleaned_data["notes"].strip(),
+            cut_id=cut.pk,
+            user=request.user,
+        )
+        messages.success(request, "La merma documentada quedó registrada.")
+        return None
 
 
 class CafeReportView(CafeAccessMixin, TemplateView):
@@ -3641,14 +4032,32 @@ class CafeReportView(CafeAccessMixin, TemplateView):
         if self.request.GET and filters_valid:
             date_from = filter_form.cleaned_data.get("date_from")
             date_to = filter_form.cleaned_data.get("date_to")
-        movements = CafeMovement.objects.select_related("product", "supplier", "created_by")
+        movements = CafeInventoryMovement.objects.select_related(
+            "product", "location", "recorded_by"
+        )
+        purchases = CafePurchase.objects.filter(status=CafePurchase.STATUS_POSTED)
+        closed_cuts = CafeInventoryCut.objects.filter(
+            status=CafeInventoryCut.STATUS_CLOSED
+        )
+        cut_lines = CafeInventoryCutLine.objects.filter(
+            cut__status=CafeInventoryCut.STATUS_CLOSED
+        )
         if filters_valid:
             if date_from:
-                movements = movements.filter(date__gte=date_from)
+                movements = movements.filter(effective_date__gte=date_from)
+                purchases = purchases.filter(date__gte=date_from)
+                closed_cuts = closed_cuts.filter(closed_at__date__gte=date_from)
+                cut_lines = cut_lines.filter(cut__closed_at__date__gte=date_from)
             if date_to:
-                movements = movements.filter(date__lte=date_to)
-        elif not filters_valid:
+                movements = movements.filter(effective_date__lte=date_to)
+                purchases = purchases.filter(date__lte=date_to)
+                closed_cuts = closed_cuts.filter(closed_at__date__lte=date_to)
+                cut_lines = cut_lines.filter(cut__closed_at__date__lte=date_to)
+        else:
             movements = movements.none()
+            purchases = purchases.none()
+            closed_cuts = closed_cuts.none()
+            cut_lines = cut_lines.none()
 
         if date_from and date_to:
             period_label = f"{date_from:%d/%m/%Y} – {date_to:%d/%m/%Y}"
@@ -3659,18 +4068,28 @@ class CafeReportView(CafeAccessMixin, TemplateView):
         else:
             period_label = "Todo el historial"
 
-        total_value = ExpressionWrapper(
-            F("quantity") * F("unit_value"),
-            output_field=DecimalField(max_digits=16, decimal_places=2),
-        )
         zero = Decimal("0.00")
-        totals = {}
-        for movement_type, key in (
-            (CafeMovement.TYPE_PURCHASE, "purchases_total"),
-            (CafeMovement.TYPE_SALE, "sales_total"),
-        ):
-            amount = movements.filter(movement_type=movement_type).aggregate(total=Sum(total_value))["total"]
-            totals[key] = amount or zero
+        purchases_total = purchases.aggregate(total=Sum("total_amount"))["total"] or zero
+        revenue_total = CafeRevenueClosure.objects.filter(
+            cut__in=closed_cuts
+        ).aggregate(
+            total=Sum(
+                ExpressionWrapper(
+                    F("cash_amount") + F("card_amount") + F("other_amount"),
+                    output_field=DecimalField(max_digits=16, decimal_places=2),
+                )
+            )
+        )["total"] or zero
+        period_cost = cut_lines.aggregate(total=Sum("period_cost"))["total"] or zero
+        gross_profit = calculate_gross_operating_profit(revenue_total, period_cost)
+        top_cost_lines = cut_lines.select_related(
+            "product", "cut", "cut__location"
+        ).order_by("-period_cost")[:5]
+        top_shortage_lines = cut_lines.filter(
+            unexplained_shortage__gt=0
+        ).select_related(
+            "product", "cut", "cut__location"
+        ).order_by("-unexplained_shortage")[:5]
 
         products = CafeProduct.objects.select_related("category").filter(active=True)
         low_stock_products = products.filter(
@@ -3680,7 +4099,12 @@ class CafeReportView(CafeAccessMixin, TemplateView):
         stock_value = products.aggregate(
             total=Sum(
                 ExpressionWrapper(
-                    F("stock_quantity") * F("purchase_price"),
+                    F("stock_quantity")
+                    * Case(
+                        When(average_unit_cost__gt=0, then=F("average_unit_cost")),
+                        default=F("purchase_price"),
+                        output_field=DecimalField(max_digits=16, decimal_places=6),
+                    ),
                     output_field=DecimalField(max_digits=16, decimal_places=2),
                 )
             )
@@ -3693,11 +4117,15 @@ class CafeReportView(CafeAccessMixin, TemplateView):
                 "low_stock_products": low_stock_products,
                 "low_stock_count": low_stock_products.count(),
                 "stock_value": stock_value or zero,
-                "purchases_total": totals["purchases_total"],
-                "sales_total": totals["sales_total"],
+                "purchases_total": purchases_total,
+                "sales_total": revenue_total,
+                "period_cost": period_cost,
+                "gross_profit": gross_profit,
+                "top_cost_lines": top_cost_lines,
+                "top_shortage_lines": top_shortage_lines,
                 "movements_count": movements.count(),
                 "period_label": period_label,
-                "recent_movements": movements.order_by("-date", "-id")[:50],
+                "recent_movements": movements.order_by("-effective_date", "-id")[:50],
             }
         )
         return context

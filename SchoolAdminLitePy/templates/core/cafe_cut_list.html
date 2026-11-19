@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block title %}Cortes de inventario - Cafeteria{% endblock %}
+
+{% block content %}
+<main class="cafe-workspace">
+  <section class="page-header cafe-page-header">
+    <div><p class="eyebrow">Administrativo / Cafeteria</p><h1>Cortes y conteos</h1><p>Abre un periodo, captura existencias físicas sin ver el stock esperado y cierra para calcular consumo y costos.</p></div>
+    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_report' %}">Volver al resumen</a>
+  </section>
+  {% include "core/partials/cafe_navigation.html" %}
+  <section class="cafe-panel">
+    <div class="cafe-panel-heading"><div><h2>Abrir nuevo corte</h2><p>Solo puede haber un corte abierto por ubicación.</p></div></div>
+    <form method="post" class="cafe-entry-grid">
+      {% csrf_token %}
+      {% if form.non_field_errors %}<p class="cafe-form-error cafe-field-wide">{{ form.non_field_errors }}</p>{% endif %}
+      {% for field in form %}
+        <div class="cafe-field {% if field.name == 'notes' %}cafe-field-wide{% endif %}">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+          {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+        </div>
+      {% endfor %}
+      <div class="cafe-submit-row cafe-field-wide"><button type="submit">Abrir corte</button></div>
+    </form>
+  </section>
+  <section class="cafe-panel">
+    <div class="cafe-panel-heading"><div><h2>Historial de cortes</h2><p>Los cortes cerrados son inmutables; los ajustes posteriores se auditan aparte.</p></div></div>
+    <div class="cafe-table-scroll">
+      <table class="cafe-table">
+        <thead><tr><th>Apertura</th><th>Ubicación</th><th>Periodo</th><th>Referencia</th><th>Productos</th><th>Estado</th><th></th></tr></thead>
+        <tbody>
+          {% for cut in cuts %}
+            <tr>
+              <td>{{ cut.opened_at|date:"d/m/Y H:i" }}</td><td>{{ cut.location }}</td><td>{{ cut.get_period_type_display }}</td>
+              <td>{{ cut.label|default:"—" }}</td><td>{{ cut.lines.count }}</td>
+              <td><span class="cafe-status {% if cut.status == 'open' %}cafe-status-warning{% else %}cafe-status-success{% endif %}"><span></span>{{ cut.get_status_display }}</span></td>
+              <td><a class="cafe-row-link" href="{% url 'core:cafe_cut_detail' cut.pk %}">Abrir</a></td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="7">Todavía no hay cortes. Abre uno para iniciar el conteo.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+{% endblock %}
