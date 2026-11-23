@@ -746,6 +746,71 @@ class CafeInventoryWorkflowViewTests(TestCase):
         self.assertEqual(report_response.context["period_cost"], Decimal("4.00"))
         self.assertEqual(report_response.context["gross_profit"], Decimal("26.00"))
 
+    def test_closed_cut_updates_stock_and_reports_cost_of_damaged_goods(self):
+        self.product.stock_quantity = 12
+        self.product.save(update_fields=["stock_quantity"])
+        cut = open_inventory_cut(location_id=self.location.pk)
+
+        count_response = self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {"action": "save_counts", f"product_{self.product.pk}": "8"},
+        )
+        self.assertRedirects(
+            count_response,
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+        )
+        self.assertEqual(
+            CafeStockBalance.objects.get(
+                product=self.product, location=self.location
+            ).quantity,
+            Decimal("12.000"),
+        )
+
+        self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {
+                "action": "save_revenue",
+                "cash_amount": "30.00",
+                "card_amount": "0.00",
+                "other_amount": "0.00",
+                "notes": "",
+            },
+        )
+        self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {
+                "action": "record_waste",
+                "product": self.product.pk,
+                "quantity": "1",
+                "reason": "Producto dañado",
+                "notes": "",
+            },
+        )
+        close_response = self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {"action": "close_cut"},
+        )
+
+        self.assertRedirects(
+            close_response,
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+        )
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 8)
+        report_response = self.client.get(reverse("core:cafe_report"))
+        self.assertEqual(report_response.context["period_cost"], Decimal("4.00"))
+        self.assertEqual(report_response.context["gross_profit"], Decimal("26.00"))
+        self.assertEqual(
+            report_response.context["waste_quantity_total"], Decimal("1.000")
+        )
+        self.assertEqual(report_response.context["waste_cost_total"], Decimal("1.00"))
+        self.assertContains(report_response, "Mercancía averiada reportada")
+        self.assertContains(report_response, "Costo de mercancía averiada")
+        self.assertEqual(
+            report_response.context["waste_lines"].get().waste_cost,
+            Decimal("1.000000"),
+        )
+
     def test_audited_adjustment_workflow_updates_stock_and_keeps_reason(self):
         self.product.stock_quantity = 8
         self.product.save(update_fields=["stock_quantity"])

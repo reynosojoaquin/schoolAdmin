@@ -4239,6 +4239,14 @@ class CafeReportView(CafeAccessMixin, TemplateView):
             )
         )["total"] or zero
         period_cost = cut_lines.aggregate(total=Sum("period_cost"))["total"] or zero
+        waste_cost_expression = ExpressionWrapper(
+            F("documented_waste_quantity") * F("unit_cost_snapshot"),
+            output_field=DecimalField(max_digits=16, decimal_places=2),
+        )
+        waste_totals = cut_lines.aggregate(
+            quantity=Sum("documented_waste_quantity"),
+            cost=Sum(waste_cost_expression),
+        )
         gross_profit = calculate_gross_operating_profit(revenue_total, period_cost)
         top_cost_lines = cut_lines.select_related(
             "product", "cut", "cut__location"
@@ -4248,6 +4256,13 @@ class CafeReportView(CafeAccessMixin, TemplateView):
         ).select_related(
             "product", "cut", "cut__location"
         ).order_by("-unexplained_shortage")[:5]
+        waste_lines = cut_lines.filter(
+            documented_waste_quantity__gt=0
+        ).annotate(
+            waste_cost=waste_cost_expression
+        ).select_related(
+            "product", "cut", "cut__location"
+        ).order_by("-waste_cost", "product__name")[:20]
 
         products = CafeProduct.objects.select_related("category").filter(active=True)
         low_stock_products = products.filter(
@@ -4279,8 +4294,11 @@ class CafeReportView(CafeAccessMixin, TemplateView):
                 "sales_total": revenue_total,
                 "period_cost": period_cost,
                 "gross_profit": gross_profit,
+                "waste_quantity_total": waste_totals["quantity"] or Decimal("0.000"),
+                "waste_cost_total": waste_totals["cost"] or zero,
                 "top_cost_lines": top_cost_lines,
                 "top_shortage_lines": top_shortage_lines,
+                "waste_lines": waste_lines,
                 "movements_count": movements.count(),
                 "period_label": period_label,
                 "recent_movements": movements.order_by("-effective_date", "-id")[:50],
