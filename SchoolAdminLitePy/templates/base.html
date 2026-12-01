@@ -169,11 +169,13 @@
               {% endif %}
             {% endif %}
 
+            {% if can_view_schedule_generation %}
             <p class="nav-header">HORARIOS</p>
-            {% if can_view_schedule_generation %}<a class="nav-link {% if request.resolver_match.url_name == 'generar_horario' or request.resolver_match.url_name == 'generar_horario_desde_administracion' %}active{% endif %}" href="{% url 'timetabling:generar_horario' %}"><svg class="nav-icon" aria-hidden="true"><use href="#icon-schedule"></use></svg><span>Generar horario</span></a>{% endif %}
+            <a class="nav-link {% if request.resolver_match.url_name == 'generar_horario' or request.resolver_match.url_name == 'generar_horario_desde_administracion' %}active{% endif %}" href="{% url 'timetabling:generar_horario' %}"><svg class="nav-icon" aria-hidden="true"><use href="#icon-schedule"></use></svg><span>Generar horario</span></a>
             {% if can_manage_academic %}<a class="nav-link {% if 'recursos_horario' in request.resolver_match.url_name or 'preparar_recursos_horario_ui' in request.resolver_match.url_name or 'bloque_horario' in request.resolver_match.url_name or 'aula_' in request.resolver_match.url_name or 'profesor_horario' in request.resolver_match.url_name or 'grupo_horario' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'timetabling:recursos_horario' %}"><svg class="nav-icon" aria-hidden="true"><use href="#icon-resources"></use></svg><span>Recursos y disponibilidad</span></a>{% endif %}
             <a class="nav-link {% if request.resolver_match.url_name == 'asistente_horarios' or request.resolver_match.url_name == 'confirmar_regla_asistente' %}active{% endif %}" href="{% url 'timetabling:asistente_horarios' %}"><svg class="nav-icon" aria-hidden="true"><use href="#icon-rules"></use></svg><span>Asistente y reglas</span></a>
             <a class="nav-link {% if request.resolver_match.url_name == 'reporte_carga_lectiva' %}active{% endif %}" href="{% url 'timetabling:reporte_carga_lectiva' %}"><svg class="nav-icon" aria-hidden="true"><use href="#icon-teaching"></use></svg><span>Carga lectiva</span></a>
+            {% endif %}
 
             {% if can_view_academic or can_manage_registry_reports %}
               <p class="nav-header">REGISTRO</p>

@@ -80,10 +80,15 @@ class GenerarHorarioViewTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         assistant_response = self.client.get(reverse("timetabling:asistente_horarios"))
-        self.assertNotContains(
-            assistant_response,
-            reverse("timetabling:generar_horario"),
-        )
+        self.assertNotContains(assistant_response, 'nav-header">HORARIOS')
+        for route_name in (
+            "generar_horario",
+            "recursos_horario",
+            "asistente_horarios",
+            "reporte_carga_lectiva",
+        ):
+            route = reverse(f"timetabling:{route_name}")
+            self.assertNotContains(assistant_response, f'href="{route}"')
 
         response = self.client.post(
             reverse("timetabling:generar_horario"),
