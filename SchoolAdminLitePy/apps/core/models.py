@@ -374,6 +374,7 @@ class AccessRule(TimeStampedModel):
             ("manage_users_roles", "Puede gestionar usuarios y roles"),
             ("manage_people", "Puede gestionar estudiantes, docentes y personal"),
             ("manage_academic_setup", "Puede gestionar cursos, secciones, asignaturas y docencia"),
+            ("view_schedule_generation", "Puede ver las opciones de generacion de horarios"),
             ("view_all_academic", "Puede ver todas las secciones y calificaciones"),
             ("view_own_sections", "Puede ver sus secciones asignadas"),
             ("edit_grades", "Puede editar calificaciones"),

@@ -1,9 +1,10 @@
 from unittest.mock import patch
 
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, Permission, User
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.core.forms import RoleForm
 from apps.core.models import (
     Course,
     Section,
@@ -30,6 +31,13 @@ from timetabling.report_pdfs import get_teaching_load_data
 
 
 class GenerarHorarioViewTests(TestCase):
+    def grant_schedule_generation_permission(self, user):
+        permission = Permission.objects.get(
+            codename="view_schedule_generation",
+            content_type__app_label="core",
+        )
+        user.user_permissions.add(permission)
+
     def test_schedule_assistant_requires_login(self):
         response = self.client.get(reverse("timetabling:asistente_horarios"))
 
@@ -37,6 +45,7 @@ class GenerarHorarioViewTests(TestCase):
 
     def test_schedule_assistant_displays_timetable_navigation(self):
         user = User.objects.create_user(username="assistant-navigation-user")
+        self.grant_schedule_generation_permission(user)
         self.client.force_login(user)
 
         response = self.client.get(reverse("timetabling:asistente_horarios"))
@@ -46,6 +55,49 @@ class GenerarHorarioViewTests(TestCase):
         self.assertContains(response, 'id="menu-toggle"')
         self.assertContains(response, reverse("timetabling:generar_horario"))
         self.assertNotContains(response, reverse("timetabling:recursos_horario"))
+
+    def test_schedule_generation_permission_is_assignable_to_roles(self):
+        form = RoleForm()
+        permission = Permission.objects.get(
+            codename="view_schedule_generation",
+            content_type__app_label="core",
+        )
+
+        self.assertTrue(
+            form.fields["permissions"].queryset.filter(
+                codename="view_schedule_generation",
+                content_type__app_label="core",
+            ).exists()
+        )
+        academic_role = Group.objects.get(name="Coordinador academico")
+        self.assertTrue(academic_role.permissions.filter(pk=permission.pk).exists())
+
+    def test_schedule_generation_requires_permission(self):
+        user = User.objects.create_user(username="schedule-viewer-without-access")
+        self.client.force_login(user)
+
+        response = self.client.get(reverse("timetabling:generar_horario"))
+
+        self.assertEqual(response.status_code, 403)
+        assistant_response = self.client.get(reverse("timetabling:asistente_horarios"))
+        self.assertNotContains(
+            assistant_response,
+            reverse("timetabling:generar_horario"),
+        )
+
+        response = self.client.post(
+            reverse("timetabling:generar_horario"),
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.post(
+            reverse("timetabling:generar_horario_desde_administracion"),
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
 
     @patch(
         "timetabling.api.views.request_local_assistant",
@@ -211,6 +263,9 @@ class GenerarHorarioViewTests(TestCase):
         }])
 
     def test_generator_preflight_sums_teacher_load_across_sections(self):
+        user = User.objects.create_user(username="schedule-preflight")
+        self.grant_schedule_generation_permission(user)
+        self.client.force_login(user)
         configuration = SystemConfiguration.get_solo()
         configuration.current_school_year = "2026-2027"
         configuration.save(update_fields=["current_school_year"])
@@ -262,6 +317,9 @@ class GenerarHorarioViewTests(TestCase):
         )
 
     def test_get_displays_the_schedule_generator_page(self):
+        user = User.objects.create_user(username="schedule-page-viewer")
+        self.grant_schedule_generation_permission(user)
+        self.client.force_login(user)
         response = self.client.get(reverse("timetabling:generar_horario"))
 
         self.assertEqual(response.status_code, 200)
@@ -275,6 +333,7 @@ class GenerarHorarioViewTests(TestCase):
 
     def test_post_keeps_the_json_generation_endpoint(self):
         user = User.objects.create_user(username="schedule-test")
+        self.grant_schedule_generation_permission(user)
         self.client.force_login(user)
         response = self.client.post(
             reverse("timetabling:generar_horario"),
@@ -287,6 +346,7 @@ class GenerarHorarioViewTests(TestCase):
 
     def test_generation_uses_current_administration_sections_and_assignments(self):
         user = User.objects.create_user(username="schedule-admin")
+        self.grant_schedule_generation_permission(user)
         self.client.force_login(user)
         configuration = SystemConfiguration.get_solo()
         configuration.current_school_year = "2026-2027"
@@ -385,6 +445,7 @@ class GenerarHorarioViewTests(TestCase):
 
     def test_generation_rejects_daily_capacity_overload(self):
         user = User.objects.create_user(username="overloaded-schedule")
+        self.grant_schedule_generation_permission(user)
         self.client.force_login(user)
         configuration = SystemConfiguration.get_solo()
         configuration.current_school_year = "2026-2027"
@@ -445,6 +506,7 @@ class GenerarHorarioViewTests(TestCase):
 
     def test_generation_requires_sections_to_have_assigned_teachers(self):
         user = User.objects.create_user(username="schedule-validation")
+        self.grant_schedule_generation_permission(user)
         self.client.force_login(user)
         configuration = SystemConfiguration.get_solo()
         configuration.current_school_year = "2026-2027"
@@ -533,6 +595,9 @@ class GenerarHorarioViewTests(TestCase):
         )
 
     def test_teacher_filter_shows_only_assigned_sections(self):
+        user = User.objects.create_user(username="teacher-filter-schedule")
+        self.grant_schedule_generation_permission(user)
+        self.client.force_login(user)
         configuration = SystemConfiguration.get_solo()
         configuration.current_school_year = "2026-2027"
         configuration.save(update_fields=["current_school_year"])

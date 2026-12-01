@@ -161,6 +161,7 @@ ACCESS_PERMISSION_CODES = [
     "manage_users_roles",
     "manage_people",
     "manage_academic_setup",
+    "view_schedule_generation",
     "view_all_academic",
     "view_own_sections",
     "edit_grades",

@@ -30,6 +30,11 @@ def access_flags(request):
     can_manage_people = user.is_superuser or user.has_perm("core.manage_people")
     can_manage_administration = can_manage_people or can_manage_users
     can_manage_academic = user.is_superuser or user.has_perm("core.manage_academic_setup")
+    can_view_schedule_generation = (
+        user.is_superuser
+        or user.has_perm("core.view_schedule_generation")
+        or can_manage_academic
+    )
     can_view_all_academic = user.is_superuser or user.has_perm("core.view_all_academic")
     can_manage_guidance = can_manage_people or can_view_all_academic or user.has_perm("core.view_all_school_years") or hasattr(user, "teacher_profile")
     is_teacher = user.has_perm("core.view_own_sections") and hasattr(user, "teacher_profile")
@@ -63,6 +68,7 @@ def access_flags(request):
         "can_manage_administration": can_manage_administration,
         "can_manage_guidance": can_manage_guidance,
         "can_manage_academic": can_manage_academic,
+        "can_view_schedule_generation": can_view_schedule_generation,
         "can_view_academic": can_view_academic,
         "can_edit_grades": user.is_superuser or user.has_perm("core.edit_grades"),
         "can_import_grades": user.is_superuser or user.has_perm("core.import_grades"),

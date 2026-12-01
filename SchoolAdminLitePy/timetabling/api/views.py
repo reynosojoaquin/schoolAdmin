@@ -13,7 +13,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import BasePermission, IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.response import Response
 from rest_framework import status
 
@@ -49,6 +49,16 @@ from timetabling.services.local_assistant import active_memories, request_local_
 from timetabling.services.rule_interpreter import create_proposed_rules
 
 logger = logging.getLogger(__name__)
+
+
+class CanViewScheduleGeneration(BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        return user.is_authenticated and (
+            user.is_superuser
+            or user.has_perm("core.view_schedule_generation")
+            or user.has_perm("core.manage_academic_setup")
+        )
 
 
 @login_required
@@ -265,7 +275,7 @@ def descargar_carga_lectiva(request):
 
 
 @api_view(["GET", "POST"])
-@permission_classes([IsAuthenticatedOrReadOnly])
+@permission_classes([CanViewScheduleGeneration])
 def generar_horario(request):
     if request.method == "GET":
         context = _teacher_filter_context(request._request, get_administration_summary())
@@ -296,7 +306,7 @@ def generar_horario(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticatedOrReadOnly])
+@permission_classes([CanViewScheduleGeneration])
 def generar_horario_desde_administracion(request):
     try:
         datos = sync_administration_catalogs()
