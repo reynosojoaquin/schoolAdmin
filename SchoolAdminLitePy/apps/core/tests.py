@@ -137,6 +137,8 @@ class CafeInventoryTests(TestCase):
         self.assertContains(response, "Hoja de corte de inventario")
         self.assertContains(response, "Conteo físico")
         self.assertContains(response, "Imprimir hoja")
+        self.assertContains(response, "Hoja de corte")
+        self.assertContains(response, reverse("core:cafe_sales_sheet"))
         self.assertContains(response, self.product.name)
         self.assertNotContains(response, inactive_product.name)
         self.assertContains(response, sale_supply.name)
