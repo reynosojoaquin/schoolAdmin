@@ -83,6 +83,8 @@
             <th class="numeric">Uso en ventas</th>
             <th class="numeric">Merma</th>
             <th class="numeric">Faltante</th>
+            <th class="numeric">Precio venta</th>
+            <th class="numeric">Venta reportada esperada</th>
             <th class="numeric">Costo</th>
           </tr>
         </thead>
@@ -96,6 +98,8 @@
               <td class="numeric">{% if line.product.is_sale_consumable %}{{ line.sales_consumption_quantity|floatformat:0 }}{% else %}—{% endif %}</td>
               <td class="numeric">{{ line.documented_waste_quantity|floatformat:0 }}</td>
               <td class="numeric">{{ line.unexplained_shortage|floatformat:0 }}</td>
+              <td class="numeric">{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.product.sale_price|floatformat:2 }}{% endif %}</td>
+              <td class="numeric">{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.expected_sales_amount|floatformat:2 }}{% endif %}</td>
               <td class="numeric">RD$ {{ line.period_cost|floatformat:2 }}</td>
             </tr>
           {% endfor %}

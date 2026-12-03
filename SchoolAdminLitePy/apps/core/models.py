@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator, MinValueValidator
@@ -1471,6 +1471,14 @@ class CafeInventoryCutLine(TimeStampedModel):
     period_cost = models.DecimalField(
         "costo del periodo", max_digits=14, decimal_places=2, default=0
     )
+
+    @property
+    def expected_sales_amount(self):
+        if self.product.is_sale_consumable or self.unexplained_shortage <= 0:
+            return Decimal("0.00")
+        return (
+            self.unexplained_shortage * self.product.sale_price
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     class Meta:
         ordering = ["product__name"]

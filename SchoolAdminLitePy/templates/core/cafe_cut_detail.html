@@ -139,7 +139,7 @@
       <div class="cafe-panel-heading"><div><h2>Resultado del conteo</h2><p>El corte cerró {{ cut.closed_at|date:"d/m/Y H:i" }}.</p></div></div>
       <div class="cafe-table-scroll">
         <table class="cafe-table">
-          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Costo del periodo</th></tr></thead>
+          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Precio de venta</th><th>Venta reportada esperada</th><th>Costo del periodo</th></tr></thead>
           <tbody>
             {% for line in lines %}
               <tr>
@@ -149,6 +149,8 @@
                 <td>{% if line.product.is_sale_consumable %}{{ line.sales_consumption_quantity|floatformat:0 }} {{ line.product.unit }}{% else %}—{% endif %}</td>
                 <td>{{ line.documented_waste_quantity|floatformat:0 }}</td>
                 <td>{{ line.unexplained_shortage|floatformat:0 }}</td>
+                <td>{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.product.sale_price|floatformat:2 }}{% endif %}</td>
+                <td>{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.expected_sales_amount|floatformat:2 }}{% endif %}</td>
                 <td>RD$ {{ line.period_cost|floatformat:2 }}</td>
               </tr>
             {% endfor %}
