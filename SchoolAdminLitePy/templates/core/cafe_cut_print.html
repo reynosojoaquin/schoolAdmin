@@ -109,6 +109,13 @@
       <div><strong>Otros</strong><br>RD$ {{ revenue.other_amount|default:"0.00"|floatformat:2 }}</div>
       <div><strong>Cerró</strong><br>{{ cut.closed_by.get_full_name|default:cut.closed_by.username|default:"—" }}</div>
     </section>
+    {% if revenue.adjustment_reason %}
+      <section>
+        <strong>Ajuste registrado:</strong> RD$ {{ revenue.adjustment_amount|floatformat:2 }}<br>
+        <strong>Explicación:</strong> {{ revenue.adjustment_reason }}<br>
+        <strong>Responsable:</strong> {{ revenue.adjusted_by.get_full_name|default:revenue.adjusted_by.username|default:"—" }} · {{ revenue.adjusted_at|date:"d/m/Y H:i" }}
+      </section>
+    {% endif %}
 
     <footer class="signatures">
       <span>Responsable del corte</span>

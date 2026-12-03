@@ -127,6 +127,14 @@
       <article class="cafe-metric"><div><p>Costo de consumo</p><strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong><small>Consumo valorizado al costo promedio</small></div></article>
       <article class="cafe-metric"><div><p>Utilidad bruta</p><strong>RD$ {{ gross_profit|floatformat:2 }}</strong><small>Ingresos menos costo</small></div></article>
     </section>
+    {% if revenue.adjustment_reason %}
+      <section class="cafe-panel">
+        <div class="cafe-panel-heading"><div><h2>Ajuste de ingreso registrado</h2></div></div>
+        <p><strong>Monto:</strong> RD$ {{ revenue.adjustment_amount|floatformat:2 }}</p>
+        <p><strong>Explicación:</strong> {{ revenue.adjustment_reason }}</p>
+        <p><strong>Responsable:</strong> {{ revenue.adjusted_by.get_full_name|default:revenue.adjusted_by.username|default:"—" }} · {{ revenue.adjusted_at|date:"d/m/Y H:i" }}</p>
+      </section>
+    {% endif %}
     <section class="cafe-panel">
       <div class="cafe-panel-heading"><div><h2>Resultado del conteo</h2><p>El corte cerró {{ cut.closed_at|date:"d/m/Y H:i" }}.</p></div></div>
       <div class="cafe-table-scroll">
