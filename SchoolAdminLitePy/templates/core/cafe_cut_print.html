@@ -84,8 +84,8 @@
             <th class="numeric">Merma</th>
             <th class="numeric">Faltante</th>
             <th class="numeric">Precio venta</th>
-            <th class="numeric">Venta esperada neta</th>
             <th class="numeric">Costo unitario</th>
+            <th class="numeric">Venta esperada neta</th>
           </tr>
         </thead>
         <tbody>
@@ -99,8 +99,8 @@
               <td class="numeric">{{ line.documented_waste_quantity|floatformat:0 }}</td>
               <td class="numeric">{{ line.unexplained_shortage|floatformat:0 }}</td>
               <td class="numeric">{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.product.sale_price|floatformat:2 }}{% endif %}</td>
-              <td class="numeric">{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.expected_sales_amount|floatformat:2 }}{% endif %}</td>
               <td class="numeric">RD$ {{ line.unit_cost_snapshot|floatformat:2 }}</td>
+              <td class="numeric">{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.expected_sales_amount|floatformat:2 }}{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
@@ -113,8 +113,8 @@
             <td class="numeric"><strong>{{ waste_total|floatformat:0 }}</strong></td>
             <td class="numeric"><strong>{{ shortage_total|floatformat:0 }}</strong></td>
             <td class="numeric">—</td>
-            <td class="numeric"><strong>RD$ {{ expected_revenue|floatformat:2 }}</strong></td>
             <td class="numeric">—</td>
+            <td class="numeric"><strong>RD$ {{ expected_revenue|floatformat:2 }}</strong></td>
           </tr>
         </tfoot>
       </table>
