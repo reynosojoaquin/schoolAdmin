@@ -149,5 +149,7 @@ def calculate_expected_revenue(lines) -> Decimal:
             continue
         sold_quantity = line.unexplained_shortage
         if sold_quantity > ZERO:
-            expected += sold_quantity * line.product.sale_price
+            expected += sold_quantity * (
+                line.product.sale_price - line.unit_cost_snapshot
+            )
     return expected.quantize(MONEY_SCALE, rounding=ROUND_HALF_UP)

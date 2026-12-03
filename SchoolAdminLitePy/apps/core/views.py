@@ -4123,6 +4123,25 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
             context["cut_cost_total"] = sum(
                 (line.period_cost for line in lines), Decimal("0.00")
             )
+            context["count_total"] = sum(
+                (line.physical_quantity or Decimal("0") for line in lines),
+                Decimal("0"),
+            )
+            context["consumption_total"] = sum(
+                (line.total_consumption for line in lines), Decimal("0")
+            )
+            context["sales_use_total"] = sum(
+                (line.sales_consumption_quantity for line in lines),
+                Decimal("0"),
+            )
+            context["waste_total"] = sum(
+                (line.documented_waste_quantity for line in lines),
+                Decimal("0"),
+            )
+            context["shortage_total"] = sum(
+                (line.unexplained_shortage for line in lines),
+                Decimal("0"),
+            )
             context["gross_profit"] = calculate_gross_operating_profit(
                 revenue.total_amount, context["cut_cost_total"]
             )

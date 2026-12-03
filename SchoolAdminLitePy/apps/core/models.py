@@ -1476,8 +1476,9 @@ class CafeInventoryCutLine(TimeStampedModel):
     def expected_sales_amount(self):
         if self.product.is_sale_consumable or self.unexplained_shortage <= 0:
             return Decimal("0.00")
+        margin_per_unit = self.product.sale_price - self.unit_cost_snapshot
         return (
-            self.unexplained_shortage * self.product.sale_price
+            self.unexplained_shortage * margin_per_unit
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     class Meta:

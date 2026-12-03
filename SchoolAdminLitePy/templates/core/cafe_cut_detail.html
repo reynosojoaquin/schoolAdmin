@@ -139,7 +139,7 @@
       <div class="cafe-panel-heading"><div><h2>Resultado del conteo</h2><p>El corte cerró {{ cut.closed_at|date:"d/m/Y H:i" }}.</p></div></div>
       <div class="cafe-table-scroll">
         <table class="cafe-table">
-          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Precio de venta</th><th>Venta reportada esperada</th><th>Costo del periodo</th></tr></thead>
+          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Precio de venta</th><th>Venta esperada neta</th><th>Costo del periodo</th></tr></thead>
           <tbody>
             {% for line in lines %}
               <tr>
@@ -155,6 +155,19 @@
               </tr>
             {% endfor %}
           </tbody>
+          <tfoot>
+            <tr>
+              <td><strong>Total</strong></td>
+              <td><strong>{{ count_total|floatformat:0 }}</strong></td>
+              <td><strong>{{ consumption_total|floatformat:0 }}</strong></td>
+              <td><strong>{{ sales_use_total|floatformat:0 }}</strong></td>
+              <td><strong>{{ waste_total|floatformat:0 }}</strong></td>
+              <td><strong>{{ shortage_total|floatformat:0 }}</strong></td>
+              <td>—</td>
+              <td><strong>RD$ {{ expected_revenue|floatformat:2 }}</strong></td>
+              <td><strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong></td>
+            </tr>
+          </tfoot>
         </table>
       </div>
     </section>

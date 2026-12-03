@@ -60,9 +60,11 @@ class CafeInventoryDomainTests(TestCase):
             cut=cut,
             product=product,
             unexplained_shortage=Decimal("4.000"),
+            unit_cost_snapshot=Decimal("3.00"),
         )
 
-        self.assertEqual(calculate_expected_revenue([line]), Decimal("20.00"))
+        self.assertEqual(line.expected_sales_amount, Decimal("8.00"))
+        self.assertEqual(calculate_expected_revenue([line]), Decimal("8.00"))
 
     def test_converts_whole_packages_to_finished_product_units(self):
         quantity = convert_packages_to_base_units(
