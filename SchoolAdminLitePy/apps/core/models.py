@@ -878,6 +878,10 @@ class CafeProduct(TimeStampedModel):
         default=0,
         validators=[MinValueValidator(0)],
     )
+    is_sale_consumable = models.BooleanField(
+        "material gastable usado en ventas",
+        default=False,
+    )
     stock_quantity = models.PositiveIntegerField("existencia", default=0)
     minimum_stock = models.PositiveIntegerField("minimo", default=0)
     active = models.BooleanField("activo", default=True)
@@ -887,9 +891,21 @@ class CafeProduct(TimeStampedModel):
         ordering = ["name"]
         verbose_name = "producto de cafeteria"
         verbose_name_plural = "productos de cafeteria"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(is_sale_consumable=False) | models.Q(sale_price=0),
+                name="cafe_sale_consumable_no_sale_price",
+            ),
+        ]
 
     def __str__(self):
         return self.name
+
+    @property
+    def inventory_type(self):
+        if self.is_sale_consumable:
+            return "Material gastable para ventas"
+        return "Producto de venta"
 
     @property
     def stock_status(self):
@@ -1443,6 +1459,9 @@ class CafeInventoryCutLine(TimeStampedModel):
     total_consumption = models.DecimalField(
         "consumo total", max_digits=16, decimal_places=3, default=0
     )
+    sales_consumption_quantity = models.DecimalField(
+        "uso declarado en ventas", max_digits=16, decimal_places=3, default=0
+    )
     unexplained_shortage = models.DecimalField(
         "faltante no justificado", max_digits=16, decimal_places=3, default=0
     )
@@ -1634,6 +1653,7 @@ class CafeInventoryMovement(TimeStampedModel):
     TYPE_TRANSFER_IN = "transfer_in"
     TYPE_TRANSFER_OUT = "transfer_out"
     TYPE_WASTE = "waste"
+    TYPE_SALE_USE = "sale_use"
     TYPE_ADJUSTMENT = "adjustment"
     TYPE_COUNT_ADJUSTMENT = "count_adjustment"
     TYPE_CHOICES = [
@@ -1643,6 +1663,7 @@ class CafeInventoryMovement(TimeStampedModel):
         (TYPE_TRANSFER_IN, "Traspaso recibido"),
         (TYPE_TRANSFER_OUT, "Traspaso enviado"),
         (TYPE_WASTE, "Merma"),
+        (TYPE_SALE_USE, "Uso de material gastable en ventas"),
         (TYPE_ADJUSTMENT, "Ajuste auditado"),
         (TYPE_COUNT_ADJUSTMENT, "Ajuste por conteo"),
     ]

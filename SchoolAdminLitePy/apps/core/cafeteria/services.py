@@ -643,6 +643,61 @@ def record_physical_count(
         return line
 
 
+def record_sale_consumption(
+    *,
+    cut_id: int,
+    product_id: int,
+    quantity: Decimal,
+    user=None,
+    notes: str = "",
+) -> CafeInventoryMovement:
+    quantity = _decimal(quantity, "quantity").quantize(QUANTITY_SCALE)
+    if quantity <= ZERO or quantity != quantity.to_integral_value():
+        raise ValidationError(
+            {"quantity": "El uso debe ser una cantidad entera mayor que cero."}
+        )
+    with transaction.atomic():
+        cut = CafeInventoryCut.objects.select_for_update().get(pk=cut_id)
+        if cut.status != CafeInventoryCut.STATUS_OPEN:
+            raise ValidationError("Solo se pueden registrar usos en un corte abierto.")
+        product = CafeProduct.objects.select_for_update().get(pk=product_id)
+        if not product.is_sale_consumable:
+            raise ValidationError("Selecciona un material gastable usado en ventas.")
+        try:
+            line = CafeInventoryCutLine.objects.select_for_update().get(
+                cut=cut, product=product
+            )
+        except CafeInventoryCutLine.DoesNotExist as error:
+            raise ValidationError(
+                "El material no pertenece al corte de inventario actual."
+            ) from error
+        balance = CafeStockBalance.objects.select_for_update().filter(
+            product=product,
+            location=cut.location,
+        ).first()
+        if balance is None or balance.quantity < quantity:
+            raise ValidationError(
+                {"quantity": "El uso supera las existencias disponibles en esta ubicacion."}
+            )
+
+        balance.quantity -= quantity
+        balance.save(update_fields=["quantity", "updated_at"])
+        _sync_legacy_stock(product)
+        line.physical_quantity = None
+        line.save(update_fields=["physical_quantity", "updated_at"])
+        return CafeInventoryMovement.objects.create(
+            product=product,
+            location=cut.location,
+            movement_type=CafeInventoryMovement.TYPE_SALE_USE,
+            quantity_delta=-quantity,
+            unit_cost=product.average_unit_cost or product.purchase_price,
+            effective_date=date.today(),
+            cut_line=line,
+            recorded_by=user,
+            notes=notes.strip(),
+        )
+
+
 def record_cut_revenue(
     *,
     cut_id: int,
@@ -709,6 +764,7 @@ def close_inventory_cut(*, cut_id: int, closed_by=None) -> CafeInventoryCut:
                 CafeInventoryMovement.TYPE_TRANSFER_IN: ZERO,
                 CafeInventoryMovement.TYPE_TRANSFER_OUT: ZERO,
                 CafeInventoryMovement.TYPE_WASTE: ZERO,
+                CafeInventoryMovement.TYPE_SALE_USE: ZERO,
                 CafeInventoryMovement.TYPE_ADJUSTMENT: ZERO,
             }
             for product_id in line_product_ids
@@ -728,6 +784,7 @@ def close_inventory_cut(*, cut_id: int, closed_by=None) -> CafeInventoryCut:
             transfer_in = quantities[CafeInventoryMovement.TYPE_TRANSFER_IN]
             transfer_out = -quantities[CafeInventoryMovement.TYPE_TRANSFER_OUT]
             waste = -quantities[CafeInventoryMovement.TYPE_WASTE]
+            sales_consumption = -quantities[CafeInventoryMovement.TYPE_SALE_USE]
             adjustments = quantities[CafeInventoryMovement.TYPE_ADJUSTMENT]
             product = products[line.product_id]
             cost = product.average_unit_cost or product.purchase_price
@@ -737,6 +794,7 @@ def close_inventory_cut(*, cut_id: int, closed_by=None) -> CafeInventoryCut:
                 transfer_in_quantity=transfer_in,
                 transfer_out_quantity=transfer_out,
                 documented_waste_quantity=waste,
+                sales_consumption_quantity=sales_consumption,
                 adjustment_quantity=adjustments,
                 physical_quantity=line.physical_quantity,
                 unit_cost=cost,
@@ -753,6 +811,7 @@ def close_inventory_cut(*, cut_id: int, closed_by=None) -> CafeInventoryCut:
             line.transfer_in_quantity = transfer_in
             line.transfer_out_quantity = transfer_out
             line.documented_waste_quantity = waste
+            line.sales_consumption_quantity = sales_consumption
             line.adjustment_quantity = adjustments
             line.total_consumption = calculation.total_consumption
             line.unexplained_shortage = calculation.unexplained_shortage

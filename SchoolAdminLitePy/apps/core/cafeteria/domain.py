@@ -81,6 +81,7 @@ def calculate_cut(
     adjustment_quantity: Decimal,
     physical_quantity: Decimal,
     unit_cost: Decimal,
+    sales_consumption_quantity: Decimal = ZERO,
 ) -> CutCalculation:
     opening_quantity = _quantity(opening_quantity, "opening_quantity")
     purchase_quantity = _quantity(purchase_quantity, "purchase_quantity")
@@ -88,6 +89,9 @@ def calculate_cut(
     transfer_out_quantity = _quantity(transfer_out_quantity, "transfer_out_quantity")
     documented_waste_quantity = _quantity(
         documented_waste_quantity, "documented_waste_quantity"
+    )
+    sales_consumption_quantity = _quantity(
+        sales_consumption_quantity, "sales_consumption_quantity"
     )
     physical_quantity = _quantity(physical_quantity, "physical_quantity")
     if not isinstance(adjustment_quantity, Decimal) or not adjustment_quantity.is_finite():
@@ -103,6 +107,7 @@ def calculate_cut(
         + transfer_in_quantity
         - transfer_out_quantity
         - documented_waste_quantity
+        - sales_consumption_quantity
         + adjustment_quantity
     )
     total_consumption = (
@@ -113,7 +118,9 @@ def calculate_cut(
         + adjustment_quantity
         - physical_quantity
     )
-    unexplained_shortage = total_consumption - documented_waste_quantity
+    unexplained_shortage = (
+        total_consumption - documented_waste_quantity - sales_consumption_quantity
+    )
     period_cost = (max(total_consumption, ZERO) * unit_cost).quantize(
         MONEY_SCALE, rounding=ROUND_HALF_UP
     )

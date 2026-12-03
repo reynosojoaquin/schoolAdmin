@@ -85,7 +85,7 @@ class CafePurchaseReversalForm(CafeFormMixin, forms.Form):
 
 class CafePurchaseLineForm(CafeFormMixin, forms.Form):
     product = forms.ModelChoiceField(
-        label="Producto terminado",
+        label="Producto o material gastable",
         queryset=CafeProduct.objects.none(),
     )
     purchase_unit = forms.CharField(
@@ -182,7 +182,7 @@ class CafeTransferForm(CafeFormMixin, forms.Form):
 
 class CafeTransferLineForm(CafeFormMixin, forms.Form):
     product = forms.ModelChoiceField(
-        label="Producto terminado",
+        label="Producto o material gastable",
         queryset=CafeProduct.objects.none(),
     )
     quantity = forms.IntegerField(
@@ -202,6 +202,27 @@ CafeTransferLineFormSet = formset_factory(
     min_num=1,
     validate_min=True,
 )
+
+
+class CafeSaleConsumableUseForm(CafeFormMixin, forms.Form):
+    product = forms.ModelChoiceField(
+        label="Material gastable",
+        queryset=CafeProduct.objects.none(),
+    )
+    quantity = forms.IntegerField(label="Cantidad usada", min_value=1)
+    notes = forms.CharField(label="Detalle", required=False)
+
+    def __init__(self, *args, cut_lines, **kwargs):
+        super().__init__(*args, **kwargs)
+        supply_ids = [
+            line.product_id
+            for line in cut_lines
+            if line.product.is_sale_consumable
+        ]
+        self.fields["product"].queryset = CafeProduct.objects.filter(
+            pk__in=supply_ids
+        ).order_by("name")
+        self.apply_widgets()
 
 
 class CafeInventoryCutForm(CafeFormMixin, forms.Form):

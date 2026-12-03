@@ -27,7 +27,7 @@
   <section class="cafe-metrics" aria-label="Resumen del inventario">
     <article class="cafe-metric">
       <span class="cafe-metric-icon cafe-icon-blue"><svg aria-hidden="true"><use href="#icon-courses"></use></svg></span>
-      <div><p>Productos activos</p><strong>{{ products_count }}</strong><small>En el catalogo</small></div>
+      <div><p>Artículos de inventario</p><strong>{{ products_count }}</strong><small>Productos y materiales gastables</small></div>
     </article>
     <article class="cafe-metric {% if low_stock_count %}cafe-metric-warning{% endif %}">
       <span class="cafe-metric-icon cafe-icon-amber"><svg aria-hidden="true"><use href="#icon-admin"></use></svg></span>
@@ -46,6 +46,10 @@
       <div><p>Costo de consumo</p><strong>{{ period_cost|floatformat:2 }}</strong><small>Según cortes cerrados</small></div>
     </article>
     <article class="cafe-metric">
+      <span class="cafe-metric-icon cafe-icon-teal"><svg aria-hidden="true"><use href="#icon-import"></use></svg></span>
+      <div><p>Material gastable usado en ventas</p><strong>{{ sales_consumption_cost|floatformat:2 }}</strong><small>{{ sales_consumption_quantity|floatformat:0 }} unidades; incluido en el costo</small></div>
+    </article>
+    <article class="cafe-metric">
       <span class="cafe-metric-icon cafe-icon-green"><svg aria-hidden="true"><use href="#icon-grades"></use></svg></span>
       <div><p>Utilidad bruta</p><strong>{{ gross_profit|floatformat:2 }}</strong><small>Ingresos menos costo de consumo, incluida la merma</small></div>
     </article>
@@ -53,6 +57,31 @@
       <span class="cafe-metric-icon cafe-icon-amber"><svg aria-hidden="true"><use href="#icon-admin"></use></svg></span>
       <div><p>Costo de mercancía averiada</p><strong>{{ waste_cost_total|floatformat:2 }}</strong><small>{{ waste_quantity_total|floatformat:0 }} unidades; incluido en el costo de consumo</small></div>
     </article>
+  </section>
+
+  <section class="cafe-panel">
+    <div class="cafe-panel-heading">
+      <div><h2>Materiales gastables usados en ventas</h2><p>Uso registrado por corte; el costo está incluido en la utilidad bruta.</p></div>
+    </div>
+    <div class="cafe-table-scroll">
+      <table class="cafe-table">
+        <thead><tr><th>Material</th><th>Ubicación</th><th>Corte</th><th>Cantidad usada</th><th>Costo unitario</th><th>Costo del uso</th></tr></thead>
+        <tbody>
+          {% for line in sales_consumption_lines %}
+            <tr>
+              <td><strong>{{ line.product.name }}</strong></td>
+              <td>{{ line.cut.location.name }}</td>
+              <td>{{ line.cut.closed_at|date:"d/m/Y" }}</td>
+              <td>{{ line.sales_consumption_quantity|floatformat:0 }} {{ line.product.unit }}</td>
+              <td>RD$ {{ line.unit_cost_snapshot|floatformat:2 }}</td>
+              <td>RD$ {{ line.sales_consumption_cost|floatformat:2 }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">No hay materiales gastables usados en ventas en este periodo.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </section>
 
   <section class="cafe-panel" aria-labelledby="cafe-waste-title">

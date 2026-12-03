@@ -23,6 +23,7 @@ from apps.core.cafeteria.services import (
     post_transfer,
     record_cut_revenue,
     record_physical_count,
+    record_sale_consumption,
     record_waste,
     reverse_purchase,
 )
@@ -84,6 +85,24 @@ class CafeInventoryDomainTests(TestCase):
         self.assertEqual(calculation.total_consumption, Decimal("7.000"))
         self.assertEqual(calculation.unexplained_shortage, Decimal("6.000"))
         self.assertEqual(calculation.period_cost, Decimal("17.50"))
+
+    def test_calculates_declared_sales_material_use_as_cost_not_shortage(self):
+        calculation = calculate_cut(
+            opening_quantity=Decimal("10"),
+            purchase_quantity=Decimal("0"),
+            transfer_in_quantity=Decimal("0"),
+            transfer_out_quantity=Decimal("0"),
+            documented_waste_quantity=Decimal("0"),
+            adjustment_quantity=Decimal("0"),
+            physical_quantity=Decimal("7"),
+            unit_cost=Decimal("2.500000"),
+            sales_consumption_quantity=Decimal("3"),
+        )
+
+        self.assertEqual(calculation.expected_stock, Decimal("7.000"))
+        self.assertEqual(calculation.total_consumption, Decimal("3.000"))
+        self.assertEqual(calculation.unexplained_shortage, Decimal("0.000"))
+        self.assertEqual(calculation.period_cost, Decimal("7.50"))
 
     def test_surplus_does_not_create_negative_consumption_cost(self):
         calculation = calculate_cut(
@@ -168,6 +187,94 @@ class CafeInventoryServiceTests(TestCase):
         with self.assertRaises(ValidationError):
             post_purchase(purchase.pk)
         self.assertEqual(CafeInventoryMovement.objects.filter(purchase_line=line).count(), 1)
+
+    def test_declared_sales_material_use_updates_stock_and_cut_cost(self):
+        supply = CafeProduct.objects.create(
+            name="Vaso desechable",
+            category=self.product.category,
+            purchase_price=Decimal("2.50"),
+            is_sale_consumable=True,
+            stock_quantity=5,
+        )
+        cut = open_inventory_cut(location_id=self.location.pk)
+
+        movement = record_sale_consumption(
+            cut_id=cut.pk,
+            product_id=supply.pk,
+            quantity=Decimal("3"),
+            notes="Bebidas servidas",
+        )
+
+        self.assertEqual(movement.movement_type, CafeInventoryMovement.TYPE_SALE_USE)
+        self.assertEqual(movement.quantity_delta, Decimal("-3.000"))
+        self.assertEqual(
+            CafeStockBalance.objects.get(product=supply, location=self.location).quantity,
+            Decimal("2.000"),
+        )
+        record_physical_count(
+            cut_id=cut.pk,
+            product_id=supply.pk,
+            quantity=Decimal("2"),
+        )
+        record_physical_count(
+            cut_id=cut.pk,
+            product_id=self.product.pk,
+            quantity=Decimal("10"),
+        )
+        record_cut_revenue(cut_id=cut.pk, cash_amount=Decimal("20.00"))
+
+        close_inventory_cut(cut_id=cut.pk)
+
+        line = cut.lines.get(product=supply)
+        self.assertEqual(line.sales_consumption_quantity, Decimal("3.000"))
+        self.assertEqual(line.total_consumption, Decimal("3.000"))
+        self.assertEqual(line.unexplained_shortage, Decimal("0.000"))
+        self.assertEqual(line.period_cost, Decimal("7.50"))
+        self.assertEqual(
+            calculate_gross_operating_profit(
+                Decimal("20.00"),
+                line.period_cost,
+            ),
+            Decimal("12.50"),
+        )
+
+    def test_sale_consumption_rejects_regular_products(self):
+        cut = open_inventory_cut(location_id=self.location.pk)
+
+        with self.assertRaises(ValidationError):
+            record_sale_consumption(
+                cut_id=cut.pk,
+                product_id=self.product.pk,
+                quantity=Decimal("1"),
+            )
+
+    def test_sale_consumption_cannot_exceed_available_stock(self):
+        supply = CafeProduct.objects.create(
+            name="Servilleta",
+            category=self.product.category,
+            is_sale_consumable=True,
+            stock_quantity=2,
+        )
+        cut = open_inventory_cut(location_id=self.location.pk)
+
+        with self.assertRaises(ValidationError):
+            record_sale_consumption(
+                cut_id=cut.pk,
+                product_id=supply.pk,
+                quantity=Decimal("3"),
+            )
+
+        balance = CafeStockBalance.objects.get(
+            product=supply,
+            location=self.location,
+        )
+        self.assertEqual(balance.quantity, Decimal("2.000"))
+        self.assertFalse(
+            CafeInventoryMovement.objects.filter(
+                product=supply,
+                movement_type=CafeInventoryMovement.TYPE_SALE_USE,
+            ).exists()
+        )
 
     def test_purchase_reversal_restores_stock_cost_and_audit_history(self):
         purchase = self.make_purchase(

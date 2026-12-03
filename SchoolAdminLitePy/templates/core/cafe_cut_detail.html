@@ -21,7 +21,7 @@
     </section>
     <form method="post" class="cafe-panel">
       {% csrf_token %}<input type="hidden" name="action" value="save_counts">
-      <div class="cafe-panel-heading"><div><h2>Conteo físico</h2><p>Captura unidades completas para cada producto.</p></div></div>
+      <div class="cafe-panel-heading"><div><h2>Conteo físico</h2><p>Captura unidades completas para cada producto y material gastable.</p></div></div>
       {% for error in count_form.non_field_errors %}<p class="cafe-form-error">{{ error }}</p>{% endfor %}
       <div class="cafe-count-grid">
         {% for line, field in count_entries %}
@@ -35,6 +35,36 @@
       </div>
       <div class="cafe-submit-row"><button type="submit">Guardar conteo físico</button></div>
     </form>
+
+    {% if sale_consumables %}
+      <section class="cafe-panel">
+        <div class="cafe-panel-heading"><div><h2>Materiales gastables usados en ventas</h2><p>Registra las cantidades utilizadas durante este corte. Se descuentan de la existencia y su costo reduce la utilidad; no se registran como ingresos.</p></div></div>
+        <form method="post">
+          {% csrf_token %}<input type="hidden" name="action" value="record_sale_consumption">
+          {% for field in sale_consumption_form %}
+            <div class="cafe-field">
+              <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+              {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+            </div>
+          {% endfor %}
+          <div class="cafe-submit-row"><button type="submit">Registrar uso</button></div>
+        </form>
+        {% if sale_consumption_movements %}
+          <div class="cafe-table-scroll">
+            <table class="cafe-table">
+              <thead><tr><th>Fecha</th><th>Material</th><th>Cantidad usada</th><th>Detalle</th></tr></thead>
+              <tbody>
+                {% for movement in sale_consumption_movements %}
+                  <tr><td>{{ movement.effective_date|date:"d/m/Y" }}</td><td>{{ movement.product.name }}</td><td>{{ movement.quantity_used|floatformat:0 }} {{ movement.product.unit }}</td><td>{{ movement.notes|default:"-" }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <p>Aún no se ha registrado uso de materiales en este corte.</p>
+        {% endif %}
+      </section>
+    {% endif %}
 
     <div class="cafe-workflow-columns">
       <form method="post" class="cafe-panel">
@@ -61,7 +91,7 @@
       </form>
     </div>
     <section class="cafe-panel cafe-close-cut-panel">
-      <div><h2>Cerrar el corte</h2><p>Verifica que estén guardados todos los conteos y los ingresos. El cierre aplica el ajuste y no se puede deshacer.</p></div>
+      <div><h2>Cerrar el corte</h2><p>Verifica los conteos, los materiales usados y los ingresos. El cierre aplica el ajuste y no se puede deshacer.</p></div>
       <form method="post" onsubmit="return confirm('¿Cerrar el corte? Esta acción es permanente.');">
         {% csrf_token %}<input type="hidden" name="action" value="close_cut">
         <button type="submit">Cerrar corte y calcular resultados</button>
@@ -77,13 +107,14 @@
       <div class="cafe-panel-heading"><div><h2>Resultado del conteo</h2><p>El corte cerró {{ cut.closed_at|date:"d/m/Y H:i" }}.</p></div></div>
       <div class="cafe-table-scroll">
         <table class="cafe-table">
-          <thead><tr><th>Producto</th><th>Conteo final</th><th>Consumo</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Costo del periodo</th></tr></thead>
+          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Costo del periodo</th></tr></thead>
           <tbody>
             {% for line in lines %}
               <tr>
                 <td><strong>{{ line.product.name }}</strong></td>
                 <td>{{ line.physical_quantity|floatformat:0 }}</td>
                 <td>{{ line.total_consumption|floatformat:0 }}</td>
+                <td>{% if line.product.is_sale_consumable %}{{ line.sales_consumption_quantity|floatformat:0 }} {{ line.product.unit }}{% else %}—{% endif %}</td>
                 <td>{{ line.documented_waste_quantity|floatformat:0 }}</td>
                 <td>{{ line.unexplained_shortage|floatformat:0 }}</td>
                 <td>RD$ {{ line.period_cost|floatformat:2 }}</td>
