@@ -140,3 +140,14 @@ def calculate_gross_operating_profit(
     if revenue < ZERO or cost < ZERO:
         raise ValidationError("Los ingresos y costos del periodo no pueden ser negativos.")
     return (revenue - cost).quantize(MONEY_SCALE, rounding=ROUND_HALF_UP)
+
+
+def calculate_expected_revenue(lines) -> Decimal:
+    expected = ZERO
+    for line in lines:
+        if line.product.is_sale_consumable:
+            continue
+        sold_quantity = line.unexplained_shortage
+        if sold_quantity > ZERO:
+            expected += sold_quantity * line.product.sale_price
+    return expected.quantize(MONEY_SCALE, rounding=ROUND_HALF_UP)

@@ -1518,6 +1518,18 @@ class CafeRevenueClosure(TimeStampedModel):
         blank=True,
         related_name="cafe_revenue_closures",
     )
+    adjustment_amount = models.DecimalField(
+        "ajuste al ingreso", max_digits=14, decimal_places=2, default=0,
+    )
+    adjustment_reason = models.TextField("explicacion del ajuste", blank=True)
+    adjusted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cafe_revenue_adjustments",
+    )
+    adjusted_at = models.DateTimeField("fecha del ajuste", null=True, blank=True)
 
     class Meta:
         verbose_name = "ingreso de corte de cafeteria"

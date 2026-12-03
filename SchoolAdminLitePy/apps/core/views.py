@@ -21,6 +21,7 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils import timezone
 from django.views import View
 from django.views.decorators.http import require_http_methods
 from django.views.generic import CreateView, DeleteView, DetailView, ListView, TemplateView, UpdateView
@@ -78,6 +79,7 @@ from .cafeteria.forms import (
     CafePurchaseForm,
     CafePurchaseLineFormSet,
     CafePurchaseReversalForm,
+    CafeRevenueAdjustmentForm,
     CafeRevenueForm,
     CafeSaleConsumableUseForm,
     CafeStockAdjustmentForm,
@@ -97,7 +99,10 @@ from .cafeteria.services import (
     record_waste,
     reverse_purchase,
 )
-from .cafeteria.domain import calculate_gross_operating_profit
+from .cafeteria.domain import (
+    calculate_expected_revenue,
+    calculate_gross_operating_profit,
+)
 from .importers import commit_student_import, read_student_rows_from_excel
 from .models import (
     AdministrativeEmployee,
@@ -4108,13 +4113,68 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
                 "notes": revenue.notes,
             }
         context.setdefault("waste_form", CafeWasteForm())
+        context.setdefault("revenue_adjustment_form", CafeRevenueAdjustmentForm())
         if cut.status == CafeInventoryCut.STATUS_CLOSED:
             context["revenue"] = revenue
+            context["expected_revenue"] = calculate_expected_revenue(lines)
+            context["revenue_difference"] = (
+                revenue.total_amount - context["expected_revenue"]
+            )
             context["cut_cost_total"] = sum(
                 (line.period_cost for line in lines), Decimal("0.00")
             )
             context["gross_profit"] = calculate_gross_operating_profit(
                 revenue.total_amount, context["cut_cost_total"]
+            )
+        else:
+            projected_lines = []
+            for line in lines:
+                if line.product.is_sale_consumable or line.physical_quantity is None:
+                    continue
+                movements = CafeInventoryMovement.objects.filter(
+                    location=cut.location,
+                    product=line.product,
+                    created_at__gte=cut.opened_at,
+                )
+                purchase_quantity = movements.filter(
+                    movement_type=CafeInventoryMovement.TYPE_PURCHASE
+                ).aggregate(total=Sum("quantity_delta"))["total"] or Decimal("0")
+                transfer_in = movements.filter(
+                    movement_type=CafeInventoryMovement.TYPE_TRANSFER_IN
+                ).aggregate(total=Sum("quantity_delta"))["total"] or Decimal("0")
+                transfer_out = movements.filter(
+                    movement_type=CafeInventoryMovement.TYPE_TRANSFER_OUT
+                ).aggregate(total=Sum("quantity_delta"))["total"] or Decimal("0")
+                waste = movements.filter(
+                    movement_type=CafeInventoryMovement.TYPE_WASTE
+                ).aggregate(total=Sum("quantity_delta"))["total"] or Decimal("0")
+                sale_use = movements.filter(
+                    movement_type=CafeInventoryMovement.TYPE_SALE_USE
+                ).aggregate(total=Sum("quantity_delta"))["total"] or Decimal("0")
+                adjustments = movements.filter(
+                    movement_type=CafeInventoryMovement.TYPE_ADJUSTMENT
+                ).aggregate(total=Sum("quantity_delta"))["total"] or Decimal("0")
+                sold = (
+                    line.opening_quantity
+                    + purchase_quantity
+                    + transfer_in
+                    - abs(transfer_out)
+                    - abs(waste)
+                    - abs(sale_use)
+                    + adjustments
+                    - line.physical_quantity
+                )
+                if sold > 0:
+                    projected_lines.append((line, sold))
+            context["expected_revenue"] = sum(
+                (sold * line.product.sale_price for line, sold in projected_lines),
+                Decimal("0.00"),
+            ).quantize(Decimal("0.01"))
+            context["projected_sales"] = projected_lines
+            context["revenue"] = revenue
+            context["revenue_difference"] = (
+                revenue.total_amount - context["expected_revenue"]
+                if revenue else Decimal("0.00") - context["expected_revenue"]
             )
         return context
 
@@ -4132,6 +4192,8 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
                 response = self._record_sale_consumption(request, cut)
             elif action == "record_waste":
                 response = self._record_waste(request, cut)
+            elif action == "adjust_revenue":
+                response = self._adjust_revenue(request, cut)
             elif action == "close_cut":
                 close_inventory_cut(cut_id=cut.pk, closed_by=request.user)
                 messages.success(request, "El corte se cerró y el consumo quedó calculado.")
@@ -4179,6 +4241,35 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
             recorded_by=request.user,
         )
         messages.success(request, "Se guardaron los ingresos reportados.")
+        return None
+
+    def _adjust_revenue(self, request, cut):
+        adjustment_form = CafeRevenueAdjustmentForm(request.POST)
+        if not adjustment_form.is_valid():
+            return self.render_to_response(
+                self.get_context_data(cut=cut, revenue_adjustment_form=adjustment_form)
+            )
+        try:
+            revenue = cut.revenue
+        except CafeRevenueClosure.DoesNotExist as error:
+            raise ValidationError("Primero registra los ingresos reportados.") from error
+        adjustment = adjustment_form.cleaned_data["adjustment_amount"]
+        reason = adjustment_form.cleaned_data["reason"].strip()
+        new_total = revenue.total_amount + adjustment
+        if new_total < 0:
+            raise ValidationError("El ajuste no puede dejar ingresos negativos.")
+        new_cash = revenue.cash_amount + adjustment
+        if new_cash < 0:
+            raise ValidationError(
+                "El ajuste negativo no puede exceder los ingresos registrados en efectivo."
+            )
+        revenue.cash_amount = new_cash
+        revenue.adjustment_amount = adjustment
+        revenue.adjustment_reason = reason
+        revenue.adjusted_by = request.user
+        revenue.adjusted_at = timezone.now()
+        revenue.save()
+        messages.success(request, "Se aplicó el ajuste del ingreso y quedó registrado.")
         return None
 
     def _record_waste(self, request, cut):

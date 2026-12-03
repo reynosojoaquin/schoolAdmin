@@ -292,6 +292,36 @@ class CafeRevenueForm(CafeFormMixin, forms.Form):
         self.apply_widgets()
 
 
+class CafeRevenueAdjustmentForm(CafeFormMixin, forms.Form):
+    adjustment_amount = forms.DecimalField(
+        label="Ajuste al ingreso",
+        max_digits=14,
+        decimal_places=2,
+        help_text="Usa un monto positivo para sumar o negativo para restar.",
+    )
+    reason = forms.CharField(
+        label="Explicación del ajuste",
+        max_length=300,
+        widget=forms.Textarea,
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.apply_widgets()
+
+    def clean_adjustment_amount(self):
+        amount = self.cleaned_data["adjustment_amount"]
+        if amount == ZERO:
+            raise forms.ValidationError("El ajuste debe modificar el ingreso.")
+        return amount
+
+    def clean_reason(self):
+        reason = self.cleaned_data["reason"].strip()
+        if not reason:
+            raise forms.ValidationError("Explica la manera en que se realizó el ajuste.")
+        return reason
+
+
 class CafeWasteForm(CafeFormMixin, forms.Form):
     product = forms.ModelChoiceField(
         label="Producto",

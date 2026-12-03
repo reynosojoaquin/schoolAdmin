@@ -240,6 +240,7 @@ class CafeInventoryTests(TestCase):
         self.assertEqual(print_response.status_code, 200)
         self.assertContains(print_response, "Resultados del corte de inventario")
         self.assertContains(print_response, "Utilidad bruta")
+        self.assertContains(print_response, "Total esperado")
 
     def test_sale_consumable_product_form_rejects_sale_price(self):
         form = CafeProductForm(

@@ -84,6 +84,23 @@
         <div class="cafe-submit-row"><button type="submit">Guardar ingresos</button></div>
       </form>
       <form method="post" class="cafe-panel">
+        {% csrf_token %}<input type="hidden" name="action" value="adjust_revenue">
+        <div class="cafe-panel-heading"><div><h2>Ajustar ingreso reportado</h2><p>Corrige diferencias entre efectivo contado y venta esperada. El ajuste exige una explicación.</p></div></div>
+        <p><strong>Total esperado:</strong> RD$ {{ expected_revenue|floatformat:2 }}</p>
+        {% if revenue %}
+          <p><strong>Reportado:</strong> RD$ {{ revenue.total_amount|floatformat:2 }}</p>
+          <p><strong>Diferencia:</strong> RD$ {{ revenue_difference|floatformat:2 }}</p>
+        {% endif %}
+        {% for field in revenue_adjustment_form %}
+          <div class="cafe-field">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+            {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+            {% for error in field.errors %}<small class="cafe-field-error">{{ error }}</small>{% endfor %}
+          </div>
+        {% endfor %}
+        <div class="cafe-submit-row"><button type="submit">Aplicar ajuste</button></div>
+      </form>
+      <form method="post" class="cafe-panel">
         {% csrf_token %}<input type="hidden" name="action" value="record_waste">
         <div class="cafe-panel-heading"><div><h2>Registrar merma</h2><p>Documenta pérdidas conocidas durante este corte.</p></div></div>
         {% for field in waste_form %}
@@ -105,6 +122,8 @@
   {% else %}
     <section class="cafe-metrics" aria-label="Resultados del corte">
       <article class="cafe-metric"><div><p>Ingresos reportados</p><strong>RD$ {{ revenue.total_amount|floatformat:2 }}</strong><small>Efectivo, tarjeta y otros</small></div></article>
+      <article class="cafe-metric"><div><p>Total esperado</p><strong>RD$ {{ expected_revenue|floatformat:2 }}</strong><small>Productos vendidos por precio de venta</small></div></article>
+      <article class="cafe-metric"><div><p>Diferencia de efectivo</p><strong>RD$ {{ revenue_difference|floatformat:2 }}</strong><small>{% if revenue_difference >= 0 %}Sobrante respecto al esperado{% else %}Faltante respecto al esperado{% endif %}</small></div></article>
       <article class="cafe-metric"><div><p>Costo de consumo</p><strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong><small>Consumo valorizado al costo promedio</small></div></article>
       <article class="cafe-metric"><div><p>Utilidad bruta</p><strong>RD$ {{ gross_profit|floatformat:2 }}</strong><small>Ingresos menos costo</small></div></article>
     </section>

@@ -55,6 +55,14 @@
         <strong>RD$ {% if revenue %}{{ revenue.total_amount|floatformat:2 }}{% else %}0.00{% endif %}</strong>
       </article>
       <article>
+        <p>Total esperado</p>
+        <strong>RD$ {{ expected_revenue|floatformat:2 }}</strong>
+      </article>
+      <article>
+        <p>Diferencia de efectivo</p>
+        <strong>RD$ {{ revenue_difference|floatformat:2 }}</strong>
+      </article>
+      <article>
         <p>Costo de consumo</p>
         <strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong>
       </article>

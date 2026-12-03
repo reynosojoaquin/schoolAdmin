@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.core.cafeteria.domain import (
     calculate_cut,
+    calculate_expected_revenue,
     calculate_gross_operating_profit,
     calculate_weighted_average_cost,
     convert_packages_to_base_units,
@@ -45,6 +46,24 @@ from apps.core.models import (
 
 
 class CafeInventoryDomainTests(TestCase):
+    def test_calculates_expected_revenue_from_consumed_products(self):
+        category = CafeCategory.objects.create(name="Bebidas")
+        product = CafeProduct.objects.create(
+            name="Jugo",
+            category=category,
+            sale_price=Decimal("5.00"),
+        )
+        cut = CafeInventoryCut.objects.create(
+            location=CafeLocation.objects.create(name="Barra"),
+        )
+        line = CafeInventoryCutLine.objects.create(
+            cut=cut,
+            product=product,
+            unexplained_shortage=Decimal("4.000"),
+        )
+
+        self.assertEqual(calculate_expected_revenue([line]), Decimal("20.00"))
+
     def test_converts_whole_packages_to_finished_product_units(self):
         quantity = convert_packages_to_base_units(
             Decimal("2.000"), Decimal("24.000")
