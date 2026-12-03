@@ -139,7 +139,7 @@
       <div class="cafe-panel-heading"><div><h2>Resultado del conteo</h2><p>El corte cerró {{ cut.closed_at|date:"d/m/Y H:i" }}.</p></div></div>
       <div class="cafe-table-scroll">
         <table class="cafe-table">
-          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Precio de venta</th><th>Venta esperada neta</th><th>Costo del periodo</th></tr></thead>
+          <thead><tr><th>Artículo</th><th>Conteo final</th><th>Consumo</th><th>Uso en ventas</th><th>Merma documentada</th><th>Faltante no justificado</th><th>Precio de venta</th><th>Venta esperada neta</th><th>Costo unitario</th></tr></thead>
           <tbody>
             {% for line in lines %}
               <tr>
@@ -151,7 +151,7 @@
                 <td>{{ line.unexplained_shortage|floatformat:0 }}</td>
                 <td>{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.product.sale_price|floatformat:2 }}{% endif %}</td>
                 <td>{% if line.product.is_sale_consumable %}—{% else %}RD$ {{ line.expected_sales_amount|floatformat:2 }}{% endif %}</td>
-                <td>RD$ {{ line.period_cost|floatformat:2 }}</td>
+                <td>RD$ {{ line.unit_cost_snapshot|floatformat:2 }}</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -165,7 +165,7 @@
               <td><strong>{{ shortage_total|floatformat:0 }}</strong></td>
               <td>—</td>
               <td><strong>RD$ {{ expected_revenue|floatformat:2 }}</strong></td>
-              <td><strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong></td>
+              <td>—</td>
             </tr>
           </tfoot>
         </table>

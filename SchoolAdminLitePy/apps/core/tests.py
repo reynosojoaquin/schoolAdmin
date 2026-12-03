@@ -233,12 +233,17 @@ class CafeInventoryTests(TestCase):
             reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk})
         )
         self.assertContains(cut_response, "2 vasos")
+        self.assertContains(cut_response, "Costo unitario")
+        self.assertContains(cut_response, "RD$ 2,50")
+        self.assertContains(cut_response, "RD$ 5,00")
         self.assertContains(cut_response, "Imprimir resultados")
         print_response = self.client.get(
             reverse("core:cafe_cut_print", kwargs={"pk": cut.pk})
         )
         self.assertEqual(print_response.status_code, 200)
         self.assertContains(print_response, "Resultados del corte de inventario")
+        self.assertContains(print_response, "Costo unitario")
+        self.assertContains(print_response, "RD$ 2,50")
         self.assertContains(print_response, "Utilidad bruta")
         self.assertContains(print_response, "Total esperado")
 
