@@ -79,6 +79,7 @@ from .cafeteria.forms import (
     CafePurchaseLineFormSet,
     CafePurchaseReversalForm,
     CafeRevenueForm,
+    CafeSaleConsumableUseForm,
     CafeStockAdjustmentForm,
     CafeTransferForm,
     CafeTransferLineFormSet,
@@ -91,6 +92,7 @@ from .cafeteria.services import (
     post_transfer,
     record_cut_revenue,
     record_physical_count,
+    record_sale_consumption,
     register_stock_adjustment,
     record_waste,
     reverse_purchase,
@@ -3548,12 +3550,13 @@ class CafeSupplierUpdateView(CafeAccessMixin, AdministrationUpdateView):
 
 class CafeProductListView(CafeAccessMixin, AdministrationListView):
     model = CafeProduct
-    title = "Productos de cafeteria"
+    title = "Inventario de cafeteria"
     create_url_name = "core:cafe_product_create"
     edit_url_name = "core:cafe_product_update"
     search_placeholder = "Buscar producto o categoria"
     columns = [
-        ("name", "Producto"),
+        ("name", "Articulo"),
+        ("inventory_type", "Tipo"),
         ("category", "Categoria"),
         ("stock_quantity", "Existencia"),
         ("unit", "Unidad"),
@@ -4076,6 +4079,22 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
         context["count_entries"] = [
             (line, count_form[f"product_{line.product_id}"]) for line in lines
         ]
+        context["sale_consumables"] = [
+            line for line in lines if line.product.is_sale_consumable
+        ]
+        context.setdefault(
+            "sale_consumption_form",
+            CafeSaleConsumableUseForm(cut_lines=lines),
+        )
+        context["sale_consumption_movements"] = CafeInventoryMovement.objects.filter(
+            cut_line__cut=cut,
+            movement_type=CafeInventoryMovement.TYPE_SALE_USE,
+        ).annotate(
+            quantity_used=ExpressionWrapper(
+                -F("quantity_delta"),
+                output_field=DecimalField(max_digits=16, decimal_places=3),
+            )
+        ).select_related("product", "recorded_by").order_by("created_at", "pk")
         revenue_form = context.setdefault("revenue_form", CafeRevenueForm())
         try:
             revenue = cut.revenue
@@ -4109,6 +4128,8 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
                 response = self._save_counts(request, cut)
             elif action == "save_revenue":
                 response = self._save_revenue(request, cut)
+            elif action == "record_sale_consumption":
+                response = self._record_sale_consumption(request, cut)
             elif action == "record_waste":
                 response = self._record_waste(request, cut)
             elif action == "close_cut":
@@ -4178,6 +4199,26 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
         messages.success(request, "La merma documentada quedó registrada.")
         return None
 
+    def _record_sale_consumption(self, request, cut):
+        lines = list(cut.lines.select_related("product").all())
+        form = CafeSaleConsumableUseForm(request.POST, cut_lines=lines)
+        if not form.is_valid():
+            return self.render_to_response(
+                self.get_context_data(cut=cut, sale_consumption_form=form)
+            )
+        record_sale_consumption(
+            cut_id=cut.pk,
+            product_id=form.cleaned_data["product"].pk,
+            quantity=Decimal(form.cleaned_data["quantity"]),
+            notes=form.cleaned_data["notes"],
+            user=request.user,
+        )
+        messages.success(
+            request,
+            "Se registró el material usado en ventas y se descontó del inventario.",
+        )
+        return None
+
 
 class CafeReportView(CafeAccessMixin, TemplateView):
     template_name = "core/cafe_report.html"
@@ -4239,6 +4280,27 @@ class CafeReportView(CafeAccessMixin, TemplateView):
             )
         )["total"] or zero
         period_cost = cut_lines.aggregate(total=Sum("period_cost"))["total"] or zero
+        sales_consumption_queryset = cut_lines.filter(
+            product__is_sale_consumable=True,
+            sales_consumption_quantity__gt=0,
+        )
+        sales_consumption_totals = sales_consumption_queryset.aggregate(
+            quantity=Sum("sales_consumption_quantity"),
+            cost=Sum(
+                ExpressionWrapper(
+                    F("sales_consumption_quantity") * F("unit_cost_snapshot"),
+                    output_field=DecimalField(max_digits=16, decimal_places=2),
+                )
+            ),
+        )
+        sales_consumption_lines = sales_consumption_queryset.select_related(
+            "product", "cut", "cut__location"
+        ).annotate(
+            sales_consumption_cost=ExpressionWrapper(
+                F("sales_consumption_quantity") * F("unit_cost_snapshot"),
+                output_field=DecimalField(max_digits=16, decimal_places=2),
+            )
+        ).order_by("-cut__closed_at", "product__name")
         waste_cost_expression = ExpressionWrapper(
             F("documented_waste_quantity") * F("unit_cost_snapshot"),
             output_field=DecimalField(max_digits=16, decimal_places=2),
@@ -4294,6 +4356,11 @@ class CafeReportView(CafeAccessMixin, TemplateView):
                 "sales_total": revenue_total,
                 "period_cost": period_cost,
                 "gross_profit": gross_profit,
+                "sales_consumption_quantity": (
+                    sales_consumption_totals["quantity"] or Decimal("0.000")
+                ),
+                "sales_consumption_cost": sales_consumption_totals["cost"] or zero,
+                "sales_consumption_lines": sales_consumption_lines,
                 "waste_quantity_total": waste_totals["quantity"] or Decimal("0.000"),
                 "waste_cost_total": waste_totals["cost"] or zero,
                 "top_cost_lines": top_cost_lines,
@@ -4312,9 +4379,9 @@ class CafeSalesSheetView(CafeAccessMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["products"] = CafeProduct.objects.filter(active=True).select_related(
-            "category"
-        )
+        context["products"] = CafeProduct.objects.filter(
+            active=True,
+        ).select_related("category")
         return context
 
 

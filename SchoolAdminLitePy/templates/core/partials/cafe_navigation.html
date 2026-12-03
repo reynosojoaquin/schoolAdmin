@@ -5,7 +5,7 @@
   </a>
   <a class="{% if 'cafe_product' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_product_list' %}">
     <svg aria-hidden="true"><use href="#icon-courses"></use></svg>
-    <span>Productos</span>
+    <span>Inventario</span>
   </a>
   <a class="{% if 'cafe_category' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'core:cafe_category_list' %}">
     <svg aria-hidden="true"><use href="#icon-sections"></use></svg>
@@ -41,6 +41,6 @@
   </a>
   <a class="{% if request.resolver_match.url_name == 'cafe_sales_sheet' %}active{% endif %}" href="{% url 'core:cafe_sales_sheet' %}">
     <svg aria-hidden="true"><use href="#icon-resources"></use></svg>
-    <span>Hoja de ventas</span>
+    <span>Hoja de corte</span>
   </a>
 </nav>

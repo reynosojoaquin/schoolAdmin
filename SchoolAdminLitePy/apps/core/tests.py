@@ -12,13 +12,17 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .forms import AdministrativeEmployeeForm, StudentTransferForm
+from .cafeteria.services import open_inventory_cut
+from .forms import AdministrativeEmployeeForm, CafeProductForm, StudentTransferForm
 from .models import (
     AdministrativeEmployee,
     Attendance,
     CafeCategory,
+    CafeInventoryMovement,
+    CafeLocation,
     CafeMovement,
     CafeProduct,
+    CafeStockBalance,
     CafeSupplier,
     City,
     Competency,
@@ -98,7 +102,7 @@ class CafeInventoryTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'aria-label="Secciones de cafeteria"')
         self.assertContains(response, "Control de inventario")
-        self.assertContains(response, "Productos activos")
+        self.assertContains(response, "Artículos de inventario")
         self.assertContains(response, "Todo en orden")
         self.assertContains(response, "Aun no hay actividad de inventario en este periodo")
         self.assertContains(response, "Costo de consumo")
@@ -115,23 +119,162 @@ class CafeInventoryTests(TestCase):
 
         self.assertRedirects(response, reverse("core:cafe_purchase_create"))
 
-    def test_printable_sales_sheet_lists_active_products_and_print_controls(self):
+    def test_printable_inventory_cut_sheet_lists_all_active_products_and_print_controls(self):
         inactive_product = CafeProduct.objects.create(
             name="Producto inactivo",
             category=self.category,
             active=False,
         )
+        sale_supply = CafeProduct.objects.create(
+            name="Vaso para venta",
+            category=self.category,
+            is_sale_consumable=True,
+        )
 
         response = self.client.get(reverse("core:cafe_sales_sheet"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Registro diario de ventas")
-        self.assertContains(response, "Unidades vendidas")
+        self.assertContains(response, "Hoja de corte de inventario")
+        self.assertContains(response, "Conteo físico")
         self.assertContains(response, "Imprimir hoja")
         self.assertContains(response, self.product.name)
         self.assertNotContains(response, inactive_product.name)
+        self.assertContains(response, sale_supply.name)
         self.assertContains(response, reverse("core:cafe_cut_list"))
-        self.assertContains(response, "no descuentan existencias automáticamente")
+        self.assertContains(response, "sin modificar las existencias del sistema")
+
+    def test_sales_supplies_are_consumed_in_cut_and_costed_without_sales_revenue(self):
+        supply = CafeProduct.objects.create(
+            name="Vasos desechables",
+            category=self.category,
+            unit="vasos",
+            purchase_price=Decimal("2.50"),
+            is_sale_consumable=True,
+            stock_quantity=5,
+        )
+        inventory_response = self.client.get(reverse("core:cafe_product_list"))
+        self.assertContains(inventory_response, "Material gastable para ventas")
+        location = CafeLocation.objects.get(is_default=True)
+        cut = open_inventory_cut(location_id=location.pk, opened_by=self.admin)
+        open_cut_response = self.client.get(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk})
+        )
+        self.assertContains(open_cut_response, "Materiales gastables usados en ventas")
+
+        response = self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {
+                "action": "record_sale_consumption",
+                "product": supply.pk,
+                "quantity": "2",
+                "notes": "Vasos usados con bebidas",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+        )
+        self.assertEqual(
+            CafeStockBalance.objects.get(product=supply, location=location).quantity,
+            Decimal("3.000"),
+        )
+        movement = CafeInventoryMovement.objects.get(
+            product=supply,
+            movement_type=CafeInventoryMovement.TYPE_SALE_USE,
+        )
+        self.assertEqual(movement.quantity_delta, Decimal("-2.000"))
+
+        response = self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {
+                "action": "save_counts",
+                f"product_{self.product.pk}": "0",
+                f"product_{supply.pk}": "3",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+        )
+        self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {
+                "action": "save_revenue",
+                "cash_amount": "20.00",
+                "card_amount": "0.00",
+                "other_amount": "0.00",
+                "notes": "",
+            },
+        )
+        response = self.client.post(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+            {"action": "close_cut"},
+        )
+        self.assertRedirects(
+            response,
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk}),
+        )
+
+        line = cut.lines.get(product=supply)
+        self.assertEqual(line.sales_consumption_quantity, Decimal("2.000"))
+        self.assertEqual(line.period_cost, Decimal("5.00"))
+        report_response = self.client.get(reverse("core:cafe_report"))
+        self.assertEqual(report_response.context["sales_total"], Decimal("20.00"))
+        self.assertEqual(report_response.context["period_cost"], Decimal("5.00"))
+        self.assertEqual(report_response.context["gross_profit"], Decimal("15.00"))
+        self.assertEqual(
+            report_response.context["sales_consumption_cost"], Decimal("5.00")
+        )
+        self.assertContains(report_response, "Vasos desechables")
+        cut_response = self.client.get(
+            reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk})
+        )
+        self.assertContains(cut_response, "2 vasos")
+
+    def test_sale_consumable_product_form_rejects_sale_price(self):
+        form = CafeProductForm(
+            data={
+                "name": "Servilleta",
+                "category": self.category.pk,
+                "unit": "unidad",
+                "purchase_price": "1.00",
+                "sale_price": "2.00",
+                "is_sale_consumable": "on",
+                "minimum_stock": "0",
+                "active": "on",
+                "notes": "",
+            }
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("sale_price", form.errors)
+
+    def test_sale_consumable_option_is_visible_when_creating_product(self):
+        response = self.client.get(reverse("core:cafe_product_create"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            'name="is_sale_consumable" class="form-check-input"',
+        )
+        self.assertContains(response, "Material gastable usado en ventas")
+
+    def test_product_unit_is_a_select_with_common_measurements(self):
+        response = self.client.get(reverse("core:cafe_product_create"))
+
+        self.assertContains(response, '<select name="unit"')
+        self.assertContains(response, 'value="paquete">Paquete</option>')
+        self.assertContains(response, 'value="libra">Libra</option>')
+        self.assertContains(response, 'value="galon">Galón</option>')
+
+        product = CafeProduct.objects.create(
+            name="Material con unidad antigua",
+            category=self.category,
+            unit="vasos",
+        )
+        form = CafeProductForm(instance=product)
+        self.assertIn(("vasos", "vasos"), form.fields["unit"].choices)
 
     def test_legacy_sale_submission_does_not_change_stock(self):
         CafeMovement.objects.create(

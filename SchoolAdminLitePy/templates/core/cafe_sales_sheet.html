@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 
-{% block title %}Hoja diaria de ventas - Cafeteria{% endblock %}
+{% block title %}Hoja de corte de inventario - Cafeteria{% endblock %}
 
 {% block content %}
 <main class="cafe-workspace cafe-sales-sheet-page">
   <section class="page-header cafe-page-header cafe-screen-only">
     <div>
-      <p class="eyebrow">Administrativo / Cafeteria / Ventas</p>
-      <h1>Hoja diaria de ventas</h1>
-      <p>Imprime el catalogo para anotar las ventas; registra el total como ingreso del corte y cuenta la existencia física al cierre.</p>
+      <p class="eyebrow">Administrativo / Cafeteria / Inventario</p>
+      <h1>Hoja de corte de inventario</h1>
+      <p>Imprime el catálogo y anota la cantidad física de cada artículo al momento de realizar el corte.</p>
     </div>
     <div class="header-actions">
       <a class="btn cafe-button-secondary" href="{% url 'core:cafe_report' %}">Volver al resumen</a>
@@ -23,16 +23,17 @@
     <section class="cafe-sales-paper" aria-labelledby="cafe-sales-title">
       <header class="cafe-sales-paper-header">
         <p>CAFETERIA</p>
-        <h1 id="cafe-sales-title">Registro diario de ventas</h1>
+        <h1 id="cafe-sales-title">Hoja de corte de inventario</h1>
         <div class="cafe-sales-meta">
           <span>Fecha: <i></i></span>
+          <span>Ubicación: <i></i></span>
           <span>Responsable: <i></i></span>
         </div>
       </header>
 
       <p class="cafe-sales-instruction">
-        Anota las unidades vendidas y el total recibido. Al cierre captura la existencia física y registra los ingresos en
-        <a href="{% url 'core:cafe_cut_list' %}">Cortes</a>. Las ventas anotadas no descuentan existencias automáticamente.
+        Registra el conteo físico real de cada artículo sin modificar las existencias del sistema. Luego captura los resultados en
+        <a href="{% url 'core:cafe_cut_list' %}">Cortes</a>.
       </p>
 
       <div class="cafe-sales-table-wrap">
@@ -43,9 +44,8 @@
               <th>Producto</th>
               <th>Categoria</th>
               <th>Unidad</th>
-              <th class="cafe-sales-price">Precio unitario</th>
-              <th class="cafe-sales-quantity">Unidades vendidas</th>
-              <th class="cafe-sales-total">Importe</th>
+              <th class="cafe-sales-quantity">Conteo físico</th>
+              <th class="cafe-sales-total">Merma / observaciones</th>
             </tr>
           </thead>
           <tbody>
@@ -55,18 +55,11 @@
                 <td class="cafe-sales-product">{{ product.name }}</td>
                 <td>{{ product.category.name }}</td>
                 <td>{{ product.unit }}</td>
-                <td class="cafe-sales-price">RD$ {{ product.sale_price|floatformat:2 }}</td>
                 <td class="cafe-sales-write-in"></td>
                 <td class="cafe-sales-write-in"></td>
               </tr>
             {% endfor %}
           </tbody>
-          <tfoot>
-            <tr>
-              <td colspan="6">Total de ventas</td>
-              <td class="cafe-sales-write-in"></td>
-            </tr>
-          </tfoot>
         </table>
       </div>
 
@@ -79,7 +72,7 @@
     <section class="cafe-panel cafe-empty-state">
       <div>
         <strong>No hay productos activos para imprimir</strong>
-        <p>Agrega o activa productos para que aparezcan en la hoja diaria.</p>
+        <p>Agrega o activa productos para que aparezcan en la hoja de corte.</p>
       </div>
       <a class="btn" href="{% url 'core:cafe_product_create' %}">Agregar producto</a>
     </section>
