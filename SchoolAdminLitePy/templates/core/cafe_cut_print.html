@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Resultados del corte - {{ cut.location }}</title>
+  <style>
+    @page { size: letter portrait; margin: 10mm; }
+    body { color: #111827; font-family: Arial, sans-serif; font-size: 11px; margin: 0; }
+    .print-actions { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+    .print-actions button { background: #106650; border: 0; border-radius: 6px; color: #fff; cursor: pointer; padding: 8px 14px; }
+    .cut-sheet { margin: 0 auto; max-width: 190mm; }
+    .sheet-header { border-bottom: 2px solid #263648; margin-bottom: 12px; padding-bottom: 8px; text-align: center; }
+    .sheet-header p { margin: 0 0 3px; }
+    .sheet-header h1 { font-size: 20px; margin: 0 0 8px; }
+    .cut-meta { display: grid; gap: 6px 18px; grid-template-columns: repeat(2, 1fr); text-align: left; }
+    .summary { display: grid; gap: 8px; grid-template-columns: repeat(3, 1fr); margin-bottom: 12px; }
+    .summary article { border: 1px solid #667085; padding: 7px; }
+    .summary p { margin: 0 0 4px; }
+    .summary strong { font-size: 14px; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #667085; padding: 5px; text-align: left; }
+    th { background: #e9edf2; font-size: 10px; }
+    .numeric { text-align: right; }
+    .revenue-details { display: grid; gap: 8px; grid-template-columns: repeat(4, 1fr); margin: 12px 0; }
+    .revenue-details div { border: 1px solid #667085; padding: 6px; }
+    .signatures { display: grid; gap: 30px; grid-template-columns: repeat(3, 1fr); margin-top: 22px; }
+    .signatures span { border-top: 1px solid #687386; padding-top: 5px; text-align: center; }
+    @media print {
+      .print-actions { display: none !important; }
+      body { print-color-adjust: exact; }
+      th { background: #e9edf2 !important; }
+      tr { break-inside: avoid; page-break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-actions"><button type="button" onclick="window.print()">Imprimir resultados</button></div>
+  <main class="cut-sheet">
+    <header class="sheet-header">
+      <p>CAFETERÍA</p>
+      <h1>Resultados del corte de inventario</h1>
+      <div class="cut-meta">
+        <span><strong>Ubicación:</strong> {{ cut.location }}</span>
+        <span><strong>Periodo:</strong> {{ cut.get_period_type_display }}</span>
+        <span><strong>Referencia:</strong> {{ cut.label|default:"—" }}</span>
+        <span><strong>Apertura:</strong> {{ cut.opened_at|date:"d/m/Y H:i" }}</span>
+        <span><strong>Cierre:</strong> {{ cut.closed_at|date:"d/m/Y H:i" }}</span>
+        <span><strong>Abrió:</strong> {{ cut.opened_by.get_full_name|default:cut.opened_by.username|default:"—" }}</span>
+      </div>
+    </header>
+
+    <section class="summary" aria-label="Resumen financiero">
+      <article>
+        <p>Ingresos reportados</p>
+        <strong>RD$ {% if revenue %}{{ revenue.total_amount|floatformat:2 }}{% else %}0.00{% endif %}</strong>
+      </article>
+      <article>
+        <p>Costo de consumo</p>
+        <strong>RD$ {{ cut_cost_total|floatformat:2 }}</strong>
+      </article>
+      <article>
+        <p>Utilidad bruta</p>
+        <strong>RD$ {{ gross_profit|floatformat:2 }}</strong>
+      </article>
+    </section>
+
+    <section>
+      <table>
+        <thead>
+          <tr>
+            <th>Artículo</th>
+            <th>Unidad</th>
+            <th class="numeric">Conteo final</th>
+            <th class="numeric">Consumo</th>
+            <th class="numeric">Uso en ventas</th>
+            <th class="numeric">Merma</th>
+            <th class="numeric">Faltante</th>
+            <th class="numeric">Costo</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for line in lines %}
+            <tr>
+              <td><strong>{{ line.product.name }}</strong></td>
+              <td>{{ line.product.unit }}</td>
+              <td class="numeric">{{ line.physical_quantity|floatformat:0 }}</td>
+              <td class="numeric">{{ line.total_consumption|floatformat:0 }}</td>
+              <td class="numeric">{% if line.product.is_sale_consumable %}{{ line.sales_consumption_quantity|floatformat:0 }}{% else %}—{% endif %}</td>
+              <td class="numeric">{{ line.documented_waste_quantity|floatformat:0 }}</td>
+              <td class="numeric">{{ line.unexplained_shortage|floatformat:0 }}</td>
+              <td class="numeric">RD$ {{ line.period_cost|floatformat:2 }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="revenue-details" aria-label="Detalle de ingresos">
+      <div><strong>Efectivo</strong><br>RD$ {{ revenue.cash_amount|default:"0.00"|floatformat:2 }}</div>
+      <div><strong>Tarjeta</strong><br>RD$ {{ revenue.card_amount|default:"0.00"|floatformat:2 }}</div>
+      <div><strong>Otros</strong><br>RD$ {{ revenue.other_amount|default:"0.00"|floatformat:2 }}</div>
+      <div><strong>Cerró</strong><br>{{ cut.closed_by.get_full_name|default:cut.closed_by.username|default:"—" }}</div>
+    </section>
+
+    <footer class="signatures">
+      <span>Responsable del corte</span>
+      <span>Revisado por</span>
+      <span>Autorizado por</span>
+    </footer>
+  </main>
+</body>
+</html>

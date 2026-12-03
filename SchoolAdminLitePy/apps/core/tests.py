@@ -233,6 +233,13 @@ class CafeInventoryTests(TestCase):
             reverse("core:cafe_cut_detail", kwargs={"pk": cut.pk})
         )
         self.assertContains(cut_response, "2 vasos")
+        self.assertContains(cut_response, "Imprimir resultados")
+        print_response = self.client.get(
+            reverse("core:cafe_cut_print", kwargs={"pk": cut.pk})
+        )
+        self.assertEqual(print_response.status_code, 200)
+        self.assertContains(print_response, "Resultados del corte de inventario")
+        self.assertContains(print_response, "Utilidad bruta")
 
     def test_sale_consumable_product_form_rejects_sale_price(self):
         form = CafeProductForm(

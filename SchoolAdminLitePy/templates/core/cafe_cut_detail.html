@@ -10,7 +10,12 @@
       <h1>{{ cut.location }} · {{ cut.get_period_type_display }}</h1>
       <p>{{ cut.label|default:"Conteo de inventario" }} · Apertura {{ cut.opened_at|date:"d/m/Y H:i" }} · {{ cut.get_status_display }}</p>
     </div>
-    <a class="btn cafe-button-secondary" href="{% url 'core:cafe_cut_list' %}">Volver a cortes</a>
+    <div class="header-actions">
+      <a class="btn cafe-button-secondary" href="{% url 'core:cafe_cut_list' %}">Volver a cortes</a>
+      {% if cut.status == "closed" %}
+        <a class="btn" href="{% url 'core:cafe_cut_print' cut.pk %}" target="_blank">Imprimir resultados</a>
+      {% endif %}
+    </div>
   </section>
   {% include "core/partials/cafe_navigation.html" %}
 

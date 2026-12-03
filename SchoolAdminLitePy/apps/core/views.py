@@ -4220,6 +4220,17 @@ class CafeInventoryCutDetailView(CafeAccessMixin, TemplateView):
         return None
 
 
+class CafeInventoryCutPrintView(CafeInventoryCutDetailView):
+    template_name = "core/cafe_cut_print.html"
+
+    def get(self, request, *args, **kwargs):
+        cut = self.get_cut()
+        if cut.status != CafeInventoryCut.STATUS_CLOSED:
+            messages.error(request, "Solo se puede imprimir el resultado de un corte cerrado.")
+            return redirect("core:cafe_cut_detail", pk=cut.pk)
+        return super().get(request, *args, **kwargs)
+
+
 class CafeReportView(CafeAccessMixin, TemplateView):
     template_name = "core/cafe_report.html"
 
