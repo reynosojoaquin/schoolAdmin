@@ -1244,6 +1244,58 @@ class CafePurchaseLine(TimeStampedModel):
         return super().delete(*args, **kwargs)
 
 
+class CafePurchaseCostCorrection(TimeStampedModel):
+    purchase = models.ForeignKey(
+        CafePurchase,
+        on_delete=models.PROTECT,
+        related_name="cost_corrections",
+    )
+    purchase_line = models.OneToOneField(
+        CafePurchaseLine,
+        on_delete=models.PROTECT,
+        related_name="cost_correction",
+    )
+    cut = models.ForeignKey(
+        "CafeInventoryCut",
+        on_delete=models.PROTECT,
+        related_name="purchase_cost_corrections",
+    )
+    cut_line = models.OneToOneField(
+        "CafeInventoryCutLine",
+        on_delete=models.PROTECT,
+        related_name="purchase_cost_correction",
+    )
+    old_package_cost = models.DecimalField(max_digits=14, decimal_places=2)
+    new_package_cost = models.DecimalField(max_digits=14, decimal_places=2)
+    old_unit_cost = models.DecimalField(max_digits=16, decimal_places=6)
+    new_unit_cost = models.DecimalField(max_digits=16, decimal_places=6)
+    old_purchase_total = models.DecimalField(max_digits=14, decimal_places=2)
+    new_purchase_total = models.DecimalField(max_digits=14, decimal_places=2)
+    old_cut_period_cost = models.DecimalField(max_digits=14, decimal_places=2)
+    new_cut_period_cost = models.DecimalField(max_digits=14, decimal_places=2)
+    reason = models.TextField()
+    adjusted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="cafe_purchase_cost_corrections",
+    )
+    corrected_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-corrected_at", "-pk"]
+        verbose_name = "correccion historica de costo de compra"
+        verbose_name_plural = "correcciones historicas de costos de compra"
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("La corrección histórica de costo es inmutable.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("La corrección histórica de costo no se puede eliminar.")
+
+
 class CafeTransfer(TimeStampedModel):
     STATUS_DRAFT = "draft"
     STATUS_POSTED = "posted"

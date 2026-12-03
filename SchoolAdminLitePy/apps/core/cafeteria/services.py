@@ -20,6 +20,7 @@ from apps.core.models import (
     CafeProduct,
     CafePurchase,
     CafePurchaseLine,
+    CafePurchaseCostCorrection,
     CafeRevenueClosure,
     CafeStockAdjustment,
     CafeStockBalance,
@@ -197,6 +198,174 @@ def post_purchase(purchase_id: int, *, user=None) -> CafePurchase:
             ]
         )
         return purchase
+
+
+def correct_closed_purchase_cost(
+    *,
+    purchase_line_id: int,
+    cut_id: int,
+    corrected_package_cost: Decimal,
+    reason: str,
+    user,
+) -> CafePurchaseCostCorrection:
+    corrected_package_cost = _decimal(
+        corrected_package_cost, "corrected_package_cost"
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    reason = reason.strip()
+    if corrected_package_cost < ZERO:
+        raise ValidationError({"corrected_package_cost": "El costo no puede ser negativo."})
+    if not reason:
+        raise ValidationError({"reason": "Explica por que se corrige el costo."})
+    if user is None or not user.is_authenticated or not (
+        user.is_superuser or user.has_perm("core.manage_users_roles")
+    ):
+        raise ValidationError("Solo un administrador puede corregir costos históricos.")
+
+    with transaction.atomic():
+        purchase_line = (
+            CafePurchaseLine.objects.select_for_update()
+            .select_related("purchase", "product")
+            .get(pk=purchase_line_id)
+        )
+        purchase = CafePurchase.objects.select_for_update().get(
+            pk=purchase_line.purchase_id
+        )
+        cut = CafeInventoryCut.objects.select_for_update().get(pk=cut_id)
+        product = CafeProduct.objects.select_for_update().get(
+            pk=purchase_line.product_id
+        )
+        if purchase.status != CafePurchase.STATUS_POSTED:
+            raise ValidationError("Solo se pueden corregir compras aplicadas.")
+        if cut.status != CafeInventoryCut.STATUS_CLOSED:
+            raise ValidationError("La corrección solicitada requiere un corte cerrado.")
+        if CafePurchaseCostCorrection.objects.filter(
+            purchase_line=purchase_line
+        ).exists():
+            raise ValidationError("Esta línea ya tiene una corrección histórica.")
+
+        cut_line = CafeInventoryCutLine.objects.select_for_update().get(
+            cut=cut, product=product
+        )
+        if cut_line.unit_cost_snapshot != purchase_line.unit_cost:
+            raise ValidationError(
+                "El costo del corte no coincide con esta compra; no se puede corregir "
+                "sin recalcular otros movimientos."
+            )
+        if product.average_unit_cost != purchase_line.unit_cost:
+            raise ValidationError(
+                "El costo promedio actual difiere del costo de esta compra."
+            )
+        if purchase_line.base_units_per_package <= ZERO:
+            raise ValidationError("La conversión de unidades por paquete no es válida.")
+        if CafePurchaseLine.objects.filter(product=product).exclude(
+            pk=purchase_line.pk
+        ).exists():
+            raise ValidationError(
+                "El producto tiene otras compras; su costo promedio requiere una "
+                "reconciliación completa."
+            )
+        if CafeInventoryCutLine.objects.filter(product=product).exclude(
+            pk=cut_line.pk
+        ).exists():
+            raise ValidationError(
+                "El producto aparece en otros cortes; no se puede recalcular un solo corte."
+            )
+        if product.stock_quantity != 0 or CafeStockBalance.objects.filter(
+            product=product
+        ).exclude(quantity=ZERO).exists():
+            raise ValidationError(
+                "El producto tiene existencia disponible; el costo debe reconciliarse "
+                "con todos los saldos."
+            )
+
+        movements = list(
+            CafeInventoryMovement.objects.select_for_update()
+            .filter(product=product)
+            .order_by("created_at", "pk")
+        )
+        purchase_movements = [
+            movement
+            for movement in movements
+            if movement.movement_type == CafeInventoryMovement.TYPE_PURCHASE
+            and movement.purchase_line_id == purchase_line.pk
+        ]
+        cut_adjustments = [
+            movement
+            for movement in movements
+            if movement.movement_type == CafeInventoryMovement.TYPE_COUNT_ADJUSTMENT
+            and movement.cut_line_id == cut_line.pk
+        ]
+        if (
+            len(purchase_movements) != 1
+            or len(cut_adjustments) > 1
+            or len(movements) != len(purchase_movements) + len(cut_adjustments)
+        ):
+            raise ValidationError(
+                "Hay movimientos adicionales para este producto; se requiere "
+                "reconciliación completa del historial."
+            )
+        purchase_movement = purchase_movements[0]
+        if purchase_movement.quantity_delta != purchase_line.received_quantity:
+            raise ValidationError("La entrada de compra no coincide con su detalle.")
+
+        corrected_unit_cost = (
+            corrected_package_cost / purchase_line.base_units_per_package
+        ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+        purchase_total = (
+            purchase.total_amount
+            + (corrected_package_cost - purchase_line.package_cost)
+            * purchase_line.package_quantity
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        period_cost = (
+            max(cut_line.total_consumption, ZERO) * corrected_unit_cost
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        corrected_at = timezone.now()
+        correction = CafePurchaseCostCorrection.objects.create(
+            purchase=purchase,
+            purchase_line=purchase_line,
+            cut=cut,
+            cut_line=cut_line,
+            old_package_cost=purchase_line.package_cost,
+            new_package_cost=corrected_package_cost,
+            old_unit_cost=purchase_line.unit_cost,
+            new_unit_cost=corrected_unit_cost,
+            old_purchase_total=purchase.total_amount,
+            new_purchase_total=purchase_total,
+            old_cut_period_cost=cut_line.period_cost,
+            new_cut_period_cost=period_cost,
+            reason=reason,
+            adjusted_by=user,
+            corrected_at=corrected_at,
+        )
+
+        CafePurchaseLine.objects.filter(pk=purchase_line.pk).update(
+            package_cost=corrected_package_cost,
+            unit_cost=corrected_unit_cost,
+            updated_at=corrected_at,
+        )
+        CafePurchase.objects.filter(pk=purchase.pk).update(
+            total_amount=purchase_total,
+            updated_at=corrected_at,
+        )
+        CafeInventoryMovement.objects.filter(pk=purchase_movement.pk).update(
+            unit_cost=corrected_unit_cost,
+            updated_at=corrected_at,
+        )
+        if cut_adjustments:
+            CafeInventoryMovement.objects.filter(pk=cut_adjustments[0].pk).update(
+                unit_cost=corrected_unit_cost,
+                updated_at=corrected_at,
+            )
+        CafeInventoryCutLine.objects.filter(pk=cut_line.pk).update(
+            unit_cost_snapshot=corrected_unit_cost,
+            period_cost=period_cost,
+            updated_at=corrected_at,
+        )
+        CafeProduct.objects.filter(pk=product.pk).update(
+            average_unit_cost=corrected_unit_cost,
+            updated_at=corrected_at,
+        )
+        return correction
 
 
 def reverse_purchase(

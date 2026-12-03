@@ -18,6 +18,7 @@ from apps.core.cafeteria.domain import (
 )
 from apps.core.cafeteria.services import (
     close_inventory_cut,
+    correct_closed_purchase_cost,
     get_default_location,
     open_inventory_cut,
     post_purchase,
@@ -36,6 +37,7 @@ from apps.core.models import (
     CafeLocation,
     CafeProduct,
     CafePurchase,
+    CafePurchaseCostCorrection,
     CafePurchaseLine,
     CafeStockAdjustment,
     CafeStockBalance,
@@ -178,6 +180,62 @@ class CafeInventoryServiceTests(TestCase):
             package_cost=Decimal(package_cost),
         )
         return purchase
+
+    def test_corrects_purchase_unit_cost_and_closed_cut_with_audit(self):
+        quipes = CafeProduct.objects.create(
+            name="Quipes",
+            category=self.category,
+            sale_price=Decimal("40.00"),
+            stock_quantity=0,
+        )
+        cut = CafeInventoryCut.objects.create(location=self.location)
+        purchase = CafePurchase.objects.create(
+            supplier=self.supplier,
+            location=self.location,
+        )
+        purchase_line = CafePurchaseLine.objects.create(
+            purchase=purchase,
+            product=quipes,
+            purchase_unit="paquete",
+            package_quantity=Decimal("1"),
+            base_units_per_package=Decimal("454"),
+            package_cost=Decimal("25.00"),
+        )
+        post_purchase(purchase.pk)
+        record_physical_count(
+            cut_id=cut.pk,
+            product_id=quipes.pk,
+            quantity=Decimal("0"),
+        )
+        record_cut_revenue(cut_id=cut.pk, cash_amount=Decimal("100"))
+        user = User.objects.create_superuser(
+            username="cost-admin",
+            email="cost-admin@example.com",
+            password="password",
+        )
+        close_inventory_cut(cut_id=cut.pk, closed_by=user)
+
+        correction = correct_closed_purchase_cost(
+            purchase_line_id=purchase_line.pk,
+            cut_id=cut.pk,
+            corrected_package_cost=Decimal("11350.00"),
+            reason="El costo ingresado correspondía a cada unidad, no al paquete.",
+            user=user,
+        )
+
+        purchase.refresh_from_db()
+        purchase_line.refresh_from_db()
+        quipes.refresh_from_db()
+        cut_line = CafeInventoryCutLine.objects.get(cut=cut, product=quipes)
+        self.assertEqual(purchase.total_amount, Decimal("11350.00"))
+        self.assertEqual(purchase_line.package_cost, Decimal("11350.00"))
+        self.assertEqual(purchase_line.unit_cost, Decimal("25.000000"))
+        self.assertEqual(quipes.average_unit_cost, Decimal("25.000000"))
+        self.assertEqual(cut_line.unit_cost_snapshot, Decimal("25.000000"))
+        self.assertEqual(cut_line.period_cost, Decimal("11350.00"))
+        self.assertEqual(correction.old_purchase_total, Decimal("25.00"))
+        self.assertEqual(correction.new_purchase_total, Decimal("11350.00"))
+        self.assertEqual(CafePurchaseCostCorrection.objects.count(), 1)
 
     def test_purchase_posts_stock_ledger_and_weighted_average_atomically(self):
         purchase = self.make_purchase(
